@@ -39,7 +39,7 @@ const qty = (o, k) => o[k] ? o[k].cart.reduce((s, i) => s + i.quantity, 0) : 0;
   await wt.waitForTimeout(5500);
   ok('waiter tự nhận món mới của thu ngân', qty(await localOrders(wt), '2') === 3, qty(await localOrders(wt), '2'));
 
-  // 3. Xung đột: cả hai sửa bàn 2 trước khi kịp đồng bộ -> máy chủ thắng, bên chậm nhận thông báo
+  // 3. Xung đột: cả hai sửa cùng một món ở bàn 2 trước khi kịp đồng bộ -> trộn
   for (const pg of [pos, wt]) await pg.evaluate(() => { window.__toasts = []; const t = showToast; window.showToast = (m, y) => { window.__toasts.push(m); return t(m, y); }; });
   await Promise.all([
     wt.evaluate(() => { const o = JSON.parse(localStorage.getItem('pos_table_orders')); o['2'].cart[0].quantity = 5; localStorage.setItem('pos_table_orders', JSON.stringify(o)); }),
@@ -48,9 +48,9 @@ const qty = (o, k) => o[k] ? o[k].cart.reduce((s, i) => s + i.quantity, 0) : 0;
   await wt.waitForTimeout(3000); await pos.waitForTimeout(3000);
   const dbq = (await api(pos, '/api/open-orders')).json.data.find(d => d.TableKey === '2').Data.cart[0].quantity;
   const wq = (await localOrders(wt))['2'].cart[0].quantity, pq = (await localOrders(pos))['2'].cart[0].quantity;
-  ok('xung đột: hai máy hội tụ về cùng một bản với DB, không mất đồng bộ', wq === dbq && pq === dbq && (dbq === 5 || dbq === 7), [wq, pq, dbq].join('/'));
-  const tp = await pos.evaluate(() => window.__toasts.filter(m => /thiết bị khác/.test(m)).length), tw = await wt.evaluate(() => window.__toasts.filter(m => /thiết bị khác/.test(m)).length);
-  ok('đúng một máy (bên thua) nhận thông báo "thiết bị khác cập nhật"', tp + tw === 1, 'pos=' + tp + ' waiter=' + tw);
+  ok('xung đột: hai thay đổi được TRỘN (2 + 3 + 5 = 10), hai máy và DB giống nhau', wq === 10 && pq === 10 && dbq === 10, [wq, pq, dbq].join('/'));
+  const tp = await pos.evaluate(() => window.__toasts.filter(m => /đã gộp/.test(m)).length), tw = await wt.evaluate(() => window.__toasts.filter(m => /đã gộp/.test(m)).length);
+  ok('đúng một máy (bên đến sau) nhận thông báo "đã gộp thay đổi"', tp + tw === 1, 'pos=' + tp + ' waiter=' + tw);
 
   // 4. Thanh toán ở POS -> bàn biến mất ở waiter
   await pos.evaluate(() => { selectTable('2'); selectPayTab('cash'); executeCheckoutAndPrint(); });
@@ -74,8 +74,20 @@ const qty = (o, k) => o[k] ? o[k].cart.reduce((s, i) => s + i.quantity, 0) : 0;
   await wt.waitForTimeout(1200);   // waiter đã đẩy (version 2) nhưng POS chưa kéo
   await pos.evaluate(() => { tableOrders = JSON.parse(localStorage.getItem('pos_table_orders')); delete tableOrders['4']; localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders)); });
   await pos.waitForTimeout(3000);
-  ok('POS xóa bàn 4 nhưng waiter vừa thêm món -> DB vẫn giữ bàn 4 (2 món)', (await api(pos, '/api/open-orders')).json.data.find(d => d.TableKey === '4')?.Data.cart.length === 2);
-  ok('POS lấy lại bàn 4 kèm món mới', ((await localOrders(pos))['4'] || { cart: [] }).cart.length === 2);
+  const d4 = (await api(pos, '/api/open-orders')).json.data.find(d => d.TableKey === '4');
+  ok('POS thanh toán bàn 4 nhưng waiter vừa thêm món -> DB chỉ giữ món MỚI (không hồi sinh món đã thanh toán)', d4 && d4.Data.cart.length === 1 && d4.Data.cart[0].id === 3, d4 && JSON.stringify(d4.Data.cart.map(l => l.id)));
+  const l4 = (await localOrders(pos))['4'];
+  ok('POS cũng chỉ còn món mới', l4 && l4.cart.length === 1 && l4.cart[0].id === 3, l4 && JSON.stringify(l4.cart.map(l => l.id)));
+  // 6b. Bàn bị thanh toán ở máy khác trong lúc waiter thêm món -> waiter giữ lại phần món mới thành đơn mới
+  await pos.evaluate(() => { tableOrders = JSON.parse(localStorage.getItem('pos_table_orders')); delete tableOrders['4']; localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders)); });
+  await pos.waitForTimeout(2500);
+  await wt.waitForTimeout(500);
+  ok('(chuẩn bị) bàn 4 đã trống trên DB', !(await api(pos, '/api/open-orders')).json.data.some(d => d.TableKey === '4'));
+  await wt.context().setOffline(true);
+  await wt.evaluate(() => { const o = JSON.parse(localStorage.getItem('pos_table_orders') || '{}'); o['4'] = o['4'] || { cart: [], orderMode: 'dine-in' }; o['4'].cart.push({ id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 45000, quantity: 1, note: 'Size M', itemTotal: 45000 }); localStorage.setItem('pos_table_orders', JSON.stringify(o)); });
+  await wt.waitForTimeout(500); await wt.context().setOffline(false); await wt.waitForTimeout(6000);
+  const d4b = (await api(pos, '/api/open-orders')).json.data.find(d => d.TableKey === '4');
+  ok('waiter thêm món vào bàn đã bị xóa ở máy khác -> tạo đơn mới chỉ gồm món mới', d4b && d4b.Data.cart.length >= 1 && d4b.Data.cart.some(l => l.id === 2), d4b && JSON.stringify(d4b.Data.cart.map(l => l.id)));
 
   // 7. Đăng nhập lại (trình duyệt mới) -> nhận đủ đơn đang mở từ DB
   const { p: pos2, errs: p2Errs } = await login(br, 'cashier', 'Cashier@1234!', /pos\.html/);

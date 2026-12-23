@@ -5,7 +5,11 @@
  *  - localStorage vẫn là nguồn dữ liệu cho giao diện (các hàm cũ không phải sửa). Mọi lần ghi 'pos_table_orders'
  *    được bắt lại (patch Storage.setItem) và gửi lên máy chủ theo từng bàn.
  *  - Mỗi bàn trên máy chủ có Version. Ghi kèm baseVersion: nếu thiết bị khác đã sửa trước thì máy chủ trả 409 và
- *    BẢN CỦA MÁY CHỦ THẮNG (thay đổi chưa lưu của máy này bị bỏ, có thông báo). Không tự trộn giỏ hàng.
+ *    máy này TRỘN BA CHIỀU (bản gốc lần đồng bộ trước, bản máy này, bản máy chủ) theo từng dòng món rồi gửi lại:
+ *    số lượng mỗi món = bản máy chủ + (bản máy này - bản gốc). Các trường khác (khách, giảm giá, trạng thái...):
+ *    bên nào đổi thì lấy bên đó, cả hai cùng đổi thì lấy của máy chủ.
+ *  - Bàn bị thanh toán/xóa ở máy khác trong lúc máy này vừa thêm món: chỉ giữ phần món mới thêm (không hồi sinh
+ *    các món đã thanh toán). Ngược lại, máy này vừa thanh toán mà máy khác vừa thêm món: chỉ giữ phần món mới đó.
  *  - Cứ 4 giây kéo trạng thái mới từ máy chủ về. Bàn đang có thay đổi chưa gửi thì không bị ghi đè khi kéo.
  *  - Mất mạng: thay đổi vẫn nằm ở localStorage và được gửi lại ở lượt sau. Ảnh chụp trạng thái máy chủ
  *    (key 'open_orders_sync_snapshot') giúp nhận ra bàn đã bị thanh toán/xóa ở máy khác trong lúc offline.
@@ -50,6 +54,62 @@
         try { localStorage.setItem(ORDERS_KEY, JSON.stringify(obj)); } finally { silent = false; }
     }
 
+    // ----- Trộn giỏ hàng -----
+    const lineKey = (l) => [l.id, l.name, l.size || '', l.note || '', canon(l.toppings || []), l.unitPrice].join('|');
+
+    function aggregate(cart) {
+        const m = new Map();
+        for (const l of (cart || [])) {
+            const k = lineKey(l), q = Number(l.quantity) || 0;
+            const cur = m.get(k);
+            if (cur) cur.qty += q; else m.set(k, { line: l, qty: q });
+        }
+        return m;
+    }
+
+    function withQty(line, qty) {
+        const out = Object.assign({}, line, { quantity: qty });
+        // POS mẫu lưu itemTotal = thành tiền cả dòng; waiter lưu theo đơn giá. Chỉ cập nhật khi đúng kiểu "cả dòng".
+        const oldQty = Number(line.quantity) || 0;
+        if (oldQty > 0 && Number(line.itemTotal) === Number(line.unitPrice) * oldQty && oldQty !== qty) out.itemTotal = Number(line.unitPrice) * qty;
+        return out;
+    }
+
+    // Số lượng mỗi món = server + (local - base), tối thiểu 0. Thứ tự: theo bản máy chủ, rồi món mới của máy này.
+    function mergeCarts(base, local, server) {
+        const b = aggregate(base), l = aggregate(local), s = aggregate(server);
+        const keys = [...s.keys(), ...[...l.keys()].filter(k => !s.has(k))];
+        const out = [];
+        for (const k of keys) {
+            const bq = b.has(k) ? b.get(k).qty : 0, lq = l.has(k) ? l.get(k).qty : 0, sq = s.has(k) ? s.get(k).qty : 0;
+            const qty = Math.max(0, sq + (lq - bq));
+            if (qty > 0) out.push(withQty((s.get(k) || l.get(k)).line, qty));
+        }
+        return out;
+    }
+
+    function mergeOrders(base, local, server) {
+        const b = base || {}, out = {};
+        for (const f of new Set([...Object.keys(b), ...Object.keys(local), ...Object.keys(server)])) {
+            if (f === 'cart') continue;
+            const bj = canon(b[f]), lj = canon(local[f]), sj = canon(server[f]);
+            const v = (lj !== bj && sj === bj) ? local[f] : server[f];   // chỉ máy này đổi -> lấy máy này; còn lại lấy máy chủ
+            if (v !== undefined) out[f] = v;
+        }
+        out.cart = mergeCarts(b.cart, local.cart, server.cart);
+        return out;
+    }
+
+    // Các món có số lượng tăng so với bản gốc (món mới thêm sau thời điểm gốc)
+    function deltaCart(base, other) {
+        const b = aggregate(base), o = aggregate(other), out = [];
+        for (const [k, v] of o) {
+            const diff = v.qty - (b.has(k) ? b.get(k).qty : 0);
+            if (diff > 0) out.push(withQty(v.line, diff));
+        }
+        return out;
+    }
+
     function notice(msg) { if (typeof onNotice === 'function') onNotice(msg); }
 
     function hasSession() { return !!(global.CafeCatalog && global.CafeCatalog.hasServerSession()); }
@@ -63,17 +123,6 @@
         let json = null;
         try { json = await res.json(); } catch (e) {}
         return { status: res.status, json };
-    }
-
-    // Máy chủ thắng: nhận bản của máy chủ cho một bàn (current = null nghĩa là bàn đã bị xóa/thanh toán)
-    function adoptServer(key, current, local) {
-        if (current) {
-            local[key] = current.Data;
-            snapshot[key] = { version: current.Version, json: canon(current.Data) };
-        } else {
-            delete local[key];
-            delete snapshot[key];
-        }
     }
 
     async function pushOnce() {
@@ -93,12 +142,28 @@
                 snapshot[key] = { version: r.json.data.Version, json };
             } else if (r.status === 409 && r.json) {
                 const cur = r.json.current || null;
+                const base = snap ? JSON.parse(snap.json) : { cart: [] };
                 if (cur && canon(cur.Data) === json) {
                     snapshot[key] = { version: cur.Version, json };        // hai máy ghi cùng nội dung
+                } else if (cur) {
+                    // Trộn: gốc = lần đồng bộ trước của máy này; gửi lại bản đã trộn với version mới của máy chủ
+                    const merged = mergeOrders(base, data, cur.Data);
+                    snapshot[key] = { version: cur.Version, json: canon(cur.Data) };
+                    if (merged.cart.length) local[key] = merged; else delete local[key];
+                    mutatedLocal = true; changedFromServer.push(key); again = true;
+                    notice('Bàn ' + key + ': đã gộp thay đổi của máy này với thiết bị khác.');
                 } else {
-                    adoptServer(key, cur, local); mutatedLocal = true; changedFromServer.push(key);
-                    notice(cur ? 'Đơn bàn ' + key + ' vừa được thiết bị khác cập nhật - đã tải bản mới nhất, thay đổi chưa lưu của máy này bị bỏ.'
-                               : 'Đơn bàn ' + key + ' đã được thanh toán/hủy ở thiết bị khác - thay đổi chưa lưu của máy này bị bỏ.');
+                    // Bàn đã bị thanh toán/hủy ở máy khác: chỉ giữ món mới thêm sau thời điểm gốc, tạo thành đơn mới
+                    const fresh = deltaCart(base.cart, data.cart);
+                    delete snapshot[key];
+                    if (fresh.length) {
+                        local[key] = Object.assign({}, data, { cart: fresh });
+                        notice('Bàn ' + key + ' đã được thanh toán/hủy ở thiết bị khác - chỉ giữ lại các món mới thêm của máy này.');
+                    } else {
+                        delete local[key];
+                        notice('Bàn ' + key + ' đã được thanh toán/hủy ở thiết bị khác.');
+                    }
+                    mutatedLocal = true; changedFromServer.push(key); again = true;
                 }
             } else if (r.status === 400 || r.status === 403) {
                 // Dữ liệu bị từ chối vĩnh viễn: ghi nhận để không lặp lại mãi
@@ -118,9 +183,15 @@
             if (r.status === 200) {
                 delete snapshot[key];
             } else if (r.status === 409 && r.json && r.json.current) {
-                // Thiết bị khác vừa thêm món sau khi mình xóa: giữ lại đơn của họ (món mới chưa thanh toán)
-                adoptServer(key, r.json.current, local); mutatedLocal = true; changedFromServer.push(key);
-                notice('Bàn ' + key + ' vừa có món mới từ thiết bị khác nên được giữ lại.');
+                // Máy này vừa thanh toán/xóa nhưng thiết bị khác vừa sửa: chỉ giữ món mới của họ, không hồi sinh món đã thanh toán
+                const cur = r.json.current;
+                const fresh = deltaCart(JSON.parse(snap.json).cart, cur.Data.cart);
+                snapshot[key] = { version: cur.Version, json: canon(cur.Data) };
+                if (fresh.length) {
+                    local[key] = Object.assign({}, cur.Data, { cart: fresh });
+                    notice('Bàn ' + key + ' vừa có món mới từ thiết bị khác nên được giữ lại (chỉ các món mới).');
+                }
+                mutatedLocal = true; changedFromServer.push(key); again = true;     // lượt sau: gửi bản rút gọn hoặc xóa hẳn
             } else if (r.status === 400 || r.status === 403) {
                 delete snapshot[key];
             } else {
@@ -170,8 +241,10 @@
         if (inFlight) { again = true; return; }
         inFlight = true;
         try {
+            let rounds = 0;
             do {
                 again = false;
+                if (++rounds > 6) break;
                 const a = await pushOnce();
                 const b = await pullOnce();
                 const changed = a.concat(b);
@@ -206,5 +279,5 @@
 
     function stop() { running = false; if (timer) clearInterval(timer); timer = null; }
 
-    global.CafeOpenOrders = { start, stop, syncNow, _canon: canon };
+    global.CafeOpenOrders = { start, stop, syncNow, _canon: canon, _merge: { mergeCarts, mergeOrders, deltaCart } };
 })(window);

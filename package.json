@@ -1,13 +1,13 @@
 {
   "name": "cafemanager-pos",
   "version": "2.5.0",
-  "description": "Hệ thống Quản lý Bán hàng & Vận hành Quán Cà phê B2B SaaS (Frontend Vercel + Backend Neon PostgreSQL)",
+  "description": "H\u1ec7 th\u1ed1ng Qu\u1ea3n l\u00fd B\u00e1n h\u00e0ng & V\u1eadn h\u00e0nh Qu\u00e1n C\u00e0 ph\u00ea B2B SaaS (Frontend Vercel + Backend Neon PostgreSQL)",
   "main": "api/index.js",
   "scripts": {
     "start": "node api/index.js",
     "dev": "node --watch api/index.js",
     "test:db": "node -e \"require('./api/db.js').testConnection()\"",
-    "test": "node --test test/api.test.js test/pricing.test.js"
+    "test": "node --test test/api.test.js test/pricing.test.js test/openorders-merge.test.js"
   },
   "dependencies": {
     "express": "^4.19.2",
