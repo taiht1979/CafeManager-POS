@@ -1932,11 +1932,20 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(apiPayload)
                 })
-                .then(res => res.json())
-                .then(data => {
-                    if (data && data.success && data.data && data.data.UserID) {
+                .then(res => res.json().then(data => ({ ok: res.ok, data })))
+                .then(({ ok, data }) => {
+                    if (ok && data && data.success && data.data && data.data.UserID) {
                         savedStaff.id = data.data.UserID;
                         localStorage.setItem('admin_store_staff', JSON.stringify(storeStaff));
+                    } else if (!ok && data && data.error) {
+                        // Server từ chối (vd: PIN trùng, vai trò sai) -> báo lỗi và hoàn tác bản ghi tạm trên máy
+                        if (!editId) {
+                            storeStaff = storeStaff.filter(s => s !== savedStaff);
+                            localStorage.setItem('admin_store_staff', JSON.stringify(storeStaff));
+                            try { closeCredentialsModal(); } catch (e) {}
+                            renderStaff();
+                        }
+                        showToast('⚠️ ' + data.error, 'error');
                     }
                 })
                 .catch(() => {});
@@ -1945,6 +1954,7 @@
             // Tự động mở cửa sổ thông tin đăng nhập cấp cho nhân viên ngay lập tức!
             if (savedStaff) {
                 setTimeout(() => {
+                    if (!storeStaff.includes(savedStaff)) return; // đã bị server từ chối và hoàn tác
                     openCredentialsModal(savedStaff.id);
                 }, 200);
             }

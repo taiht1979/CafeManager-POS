@@ -262,7 +262,8 @@
         // Realtime Clock
         setInterval(() => {
             const now = new Date();
-            document.getElementById('kds-clock').textContent = now.toLocaleTimeString('vi-VN');
+            const clock = document.getElementById('kds-clock');
+            if (clock) clock.textContent = now.toLocaleTimeString('vi-VN');
             updateElapsedTimers();
         }, 1000);
 
