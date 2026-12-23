@@ -84,14 +84,38 @@ test('StoreID lấy từ token, client không giả được store khác', async
     assert.ok(list.json.data.every(m => (m.StoreID ?? m.storeid) === 1));
 });
 
-test('rate limit đăng nhập sai', async () => {
-    let last;
-    for (let i = 0; i < 12; i++) last = await call('POST', '/auth/pin', { body: { pin: '0000' } });
-    assert.equal(last.status, 429);
-});
-
 test('JSON sai cú pháp trả JSON 400', async () => {
     const res = await fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).success, false);
+});
+
+test('bàn: thêm bằng id timestamp, sửa, xóa, trạng thái sai bị từ chối', async () => {
+    const manager = await login('manager', 'Manager@2026!');
+    const clientId = Date.now();
+    const made = await call('POST', '/tables', { token: manager, body: { id: clientId, name: 'Bàn Test', area: 'Sân Vườn', capacity: 6, status: 'active' } });
+    assert.equal(made.status, 200);
+    const tid = made.json.data.TableID;
+    assert.ok(tid, 'phải tạo bản ghi mới thay vì update id timestamp');
+    if (process.env.DATABASE_URL) assert.notEqual(tid, clientId);
+    const upd = await call('POST', '/tables', { token: manager, body: { id: tid, name: 'Bàn Test 2', status: 'maintenance', capacity: '8' } });
+    assert.equal(upd.status, 200);
+    let list = await call('GET', '/tables', { token: manager });
+    const row = list.json.data.find(t => t.TableID === tid);
+    assert.equal(row.TableName, 'Bàn Test 2');
+    assert.equal(row.Status, 'Maintenance');
+    assert.equal(row.Capacity, 8);
+    assert.equal((await call('POST', '/tables', { token: manager, body: { name: 'x', status: 'zzz' } })).status, 400);
+    const cashier = await login('cashier', 'Cashier@1234!');
+    assert.equal((await call('POST', '/tables', { token: cashier, body: { name: 'x' } })).status, 403);
+    assert.equal((await call('DELETE', '/tables/' + tid, { token: manager })).status, 200);
+    list = await call('GET', '/tables', { token: manager });
+    assert.ok(!list.json.data.some(t => t.TableID === tid));
+});
+
+// Chạy cuối cùng vì làm IP bị khóa đăng nhập
+test('rate limit đăng nhập sai', async () => {
+    let last;
+    for (let i = 0; i < 12; i++) last = await call('POST', '/auth/pin', { body: { pin: '0000' } });
+    assert.equal(last.status, 429);
 });

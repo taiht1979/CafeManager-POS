@@ -69,6 +69,7 @@ function getDefaultScreenForRole(role) {
 }
 
 let mockOrders = [];
+let mockTableSeq = 1000; // ID bàn mock nhỏ hơn ngưỡng timestamp của client (1e9)
 let mockBaristaQueue = [];
 
 
@@ -262,8 +263,12 @@ app.get('/api/tables', requireAuth(...STORE_ROLES), async (req, res) => {
 });
 
 app.post('/api/tables', requireAuth(...MANAGER_ROLES), async (req, res) => {
-    const { id, name, area = 'Tầng 1', capacity = 4 } = req.body || {};
+    const { name, area = 'Tầng 1' } = req.body || {};
+    const capacity = parseInt((req.body || {}).capacity, 10) || 4;
     const storeId = req.storeId;
+    // ID do trình duyệt tự sinh (timestamp) nghĩa là bản ghi mới chưa có trong DB
+    const rawId = (req.body || {}).id;
+    const id = (!rawId || Number(rawId) > 1000000000) ? null : parseInt(rawId, 10);
     const status = TABLE_STATUS_MAP[String((req.body || {}).status || 'active').toLowerCase()];
     if (!name) return res.status(400).json({ error: 'Tên bàn là bắt buộc!' });
     if (!status) return res.status(400).json({ error: 'Trạng thái bàn không hợp lệ!' });
@@ -296,7 +301,9 @@ app.post('/api/tables', requireAuth(...MANAGER_ROLES), async (req, res) => {
         if (!table) return res.status(404).json({ error: 'Không tìm thấy bàn!' });
         Object.assign(table, { TableName: name, AreaName: area, Capacity: capacity, Status: status });
     } else {
-        mockTables.push({ TableID: Date.now(), StoreID: storeId, TableName: name, AreaName: area, Capacity: capacity, Status: status });
+        const created = { TableID: ++mockTableSeq, StoreID: storeId, TableName: name, AreaName: area, Capacity: capacity, Status: status };
+        mockTables.push(created);
+        return res.json({ success: true, message: 'Đã lưu bàn (Mock Data)', data: created });
     }
     res.json({ success: true, message: 'Đã lưu bàn (Mock Data)', data: { name, area, capacity, status } });
 });

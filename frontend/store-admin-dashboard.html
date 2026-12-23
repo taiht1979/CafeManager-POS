@@ -1184,8 +1184,45 @@
             }
 
             localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+            const savedTable = editId ? storeTables.find(t => t.id === parseInt(editId, 10)) : storeTables[storeTables.length - 1];
             closeTableModal();
             renderTables();
+
+            // Đồng bộ lên máy chủ (Neon DB)
+            if (savedTable) {
+                fetch('/api/tables', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: savedTable.id, name, area, capacity, status })
+                })
+                .then(async res => {
+                    await toastIfServerRejected(res.clone(), 'Không lưu được bàn lên máy chủ');
+                    return res.json();
+                })
+                .then(data => {
+                    if (data && data.success && data.data && data.data.TableID) {
+                        // ID từ DB có thể trùng ID của bàn mẫu cục bộ chưa đồng bộ -> đổi ID bàn cục bộ (kèm đơn đang mở trên POS)
+                        const newId = data.data.TableID;
+                        const clash = storeTables.find(t => t !== savedTable && t.id === newId);
+                        if (clash) {
+                            const freshId = Date.now() + Math.floor(Math.random() * 1000);
+                            try {
+                                const orders = JSON.parse(localStorage.getItem('pos_table_orders') || '{}');
+                                if (orders[String(clash.id)]) {
+                                    orders[String(freshId)] = orders[String(clash.id)];
+                                    delete orders[String(clash.id)];
+                                    localStorage.setItem('pos_table_orders', JSON.stringify(orders));
+                                }
+                            } catch (e) {}
+                            clash.id = freshId;
+                        }
+                        savedTable.id = newId;
+                        localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+                        renderTables();
+                    }
+                })
+                .catch(() => {});
+            }
         }
 
         function deleteTable(id) {
@@ -1197,6 +1234,8 @@
                 localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
                 renderTables();
                 showToast(`✓ Đã xóa bàn "${table.name}"`, 'info');
+                fetch(`/api/tables/${id}`, { method: 'DELETE' })
+                    .then(r => toastIfServerRejected(r, 'Không xóa được bàn trên máy chủ')).catch(() => {});
             }
         }
 
@@ -2518,7 +2557,7 @@
                         name: t.TableName,
                         area: t.AreaName,
                         capacity: t.Capacity,
-                        status: (t.Status || 'Available').toLowerCase()
+                        status: String(t.Status || 'Available').toLowerCase() === 'maintenance' ? 'maintenance' : 'active'
                     }));
                     localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
                     renderTables();
