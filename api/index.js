@@ -69,6 +69,8 @@ function getDefaultScreenForRole(role) {
     return 'store-admin-dashboard.html';
 }
 
+let mockToppings = [];
+let mockToppingSeq = 1000;
 let mockOrders = [];
 let mockTableSeq = 1000; // ID bàn mock nhỏ hơn ngưỡng timestamp của client (1e9)
 
@@ -411,6 +413,75 @@ app.delete('/api/menu/:id', requireAuth(...MANAGER_ROLES), async (req, res) => {
 });
 
 // =============================================================================
+// TOPPINGS (đọc: mọi vai trò của quán; ghi: quản lý). Dùng để đối chiếu giá hóa đơn.
+// =============================================================================
+function parseToppingPayload(body) {
+    const b = body || {};
+    const name = String(b.name || '').trim();
+    const price = Number(b.price);
+    if (!name || name.length > 100) return { error: 'Tên topping không hợp lệ (1-100 ký tự)!' };
+    if (!Number.isInteger(price) || price < 0 || price > 10000000) return { error: 'Giá topping phải là số nguyên từ 0 đến 10.000.000!' };
+    const rawId = Number(b.id);
+    const id = Number.isInteger(rawId) && rawId > 0 && rawId < 1000000000 ? rawId : null; // id dạng 'top-1'/timestamp = chưa có trong DB
+    return { value: { id, name, price, isAvailable: b.isAvailable !== false } };
+}
+
+app.get('/api/toppings', requireAuth(...STORE_ROLES), async (req, res) => {
+    if (db.isConfigured()) {
+        try {
+            const r = await db.query('SELECT * FROM Toppings WHERE StoreID = $1 ORDER BY ToppingID ASC', [req.storeId]);
+            return res.json({ success: true, data: r.rows, source: 'Neon DB' });
+        } catch (e) {
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    res.json({ success: true, data: mockToppings.filter(t => t.StoreID === req.storeId), source: 'Mock Data' });
+});
+
+app.post('/api/toppings', requireAuth(...MANAGER_ROLES), async (req, res) => {
+    const parsed = parseToppingPayload(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, error: parsed.error });
+    const t = parsed.value;
+    if (db.isConfigured()) {
+        try {
+            if (t.id) {
+                const u = await db.query(`UPDATE Toppings SET ToppingName = $1, Price = $2, IsAvailable = $3 WHERE ToppingID = $4 AND StoreID = $5 RETURNING *`,
+                    [t.name, t.price, t.isAvailable, t.id, req.storeId]);
+                if (u.rows[0]) return res.json({ success: true, data: u.rows[0] });
+            }
+            const r = await db.query(`
+                INSERT INTO Toppings (StoreID, ToppingName, Price, IsAvailable) VALUES ($1, $2, $3, $4)
+                ON CONFLICT (StoreID, ToppingName) DO UPDATE SET Price = EXCLUDED.Price, IsAvailable = EXCLUDED.IsAvailable
+                RETURNING *`, [req.storeId, t.name, t.price, t.isAvailable]);
+            return res.json({ success: true, data: r.rows[0] });
+        } catch (e) {
+            if (e.code === '23505') return res.status(409).json({ success: false, error: 'Tên topping đã tồn tại!' });
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    let row = (t.id && mockToppings.find(x => x.ToppingID === t.id && x.StoreID === req.storeId))
+        || mockToppings.find(x => x.StoreID === req.storeId && x.ToppingName === t.name);
+    if (row) Object.assign(row, { ToppingName: t.name, Price: t.price, IsAvailable: t.isAvailable });
+    else { row = { ToppingID: ++mockToppingSeq, StoreID: req.storeId, ToppingName: t.name, Price: t.price, IsAvailable: t.isAvailable }; mockToppings.push(row); }
+    res.json({ success: true, data: row });
+});
+
+app.delete('/api/toppings/:id', requireAuth(...MANAGER_ROLES), async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) return res.status(400).json({ success: false, error: 'ID không hợp lệ!' });
+    if (db.isConfigured()) {
+        try {
+            await db.query('DELETE FROM Toppings WHERE ToppingID = $1 AND StoreID = $2', [id, req.storeId]);
+            return res.json({ success: true });
+        } catch (e) {
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    mockToppings = mockToppings.filter(t => !(t.ToppingID === id && t.StoreID === req.storeId));
+    res.json({ success: true });
+});
+
+// =============================================================================
 // STAFF (chỉ quản lý). Không bao giờ trả mật khẩu; PIN chỉ trả cho quản lý để cấp lại cho nhân viên.
 // =============================================================================
 function publicStaff(s) {
@@ -600,7 +671,7 @@ async function loadPriceCatalog(q, storeId) {
     }
     return {
         menu: mockMenu.filter(x => x.StoreID === storeId).map(x => ({ id: x.ItemID, name: x.ItemName, price: Number(x.BasePrice) })),
-        toppings: new Map()
+        toppings: new Map(mockToppings.filter(t => t.StoreID === storeId).map(t => [pricing.norm(t.ToppingName), t.Price]))
     };
 }
 const STRICT_PRICE_CHECK = () => process.env.STRICT_PRICE_CHECK === '1';

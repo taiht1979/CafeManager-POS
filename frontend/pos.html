@@ -82,6 +82,7 @@
         }
     </style>
     <script src="js/auth.js"></script>
+    <script src="js/catalog.js"></script>
 </head>
 <body class="h-full font-sans antialiased bg-slate-950 text-slate-100 flex flex-col">
 
@@ -2110,6 +2111,9 @@
         // =========================================================================
         // INITIALIZATION
         // =========================================================================
+                // Kéo thực đơn + topping mới nhất từ máy chủ (khi đã đăng nhập thật)
+        window.addEventListener('load', () => { CafeCatalog.refresh(); setInterval(() => { CafeCatalog.refresh(); }, 60000); });
+
         document.addEventListener('DOMContentLoaded', () => {
             // Check auth session
             if (window.CafeAuth) {

@@ -1677,13 +1677,15 @@
                 return;
             }
 
-            storeToppings.push({
+            const newTopping = {
                 id: 'top-' + Date.now(),
                 name: name,
                 price: price
-            });
+            };
+            storeToppings.push(newTopping);
 
             localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+            syncToppingToServer(newTopping);
             nameInput.value = '';
             priceInput.value = '';
             renderToppingsManager();
@@ -1694,13 +1696,39 @@
             }
         }
 
+        // Gửi topping lên máy chủ; nhận ToppingID của DB thay cho id cục bộ
+        function syncToppingToServer(topping) {
+            return fetch('/api/toppings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: topping.id, name: topping.name, price: topping.price })
+            })
+            .then(async res => {
+                await toastIfServerRejected(res.clone(), 'Không lưu được topping lên máy chủ');
+                return res.json();
+            })
+            .then(data => {
+                if (data && data.success && data.data && data.data.ToppingID) {
+                    topping.id = data.data.ToppingID;
+                    localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                    try { renderToppingsManager(); } catch (e) {}
+                }
+            })
+            .catch(() => {});
+        }
+
         function deleteStoreTopping(id) {
-            const topping = storeToppings.find(t => t.id === id);
+            // id đi qua thuộc tính onclick nên luôn là chuỗi: so sánh dạng chuỗi
+            const topping = storeToppings.find(t => String(t.id) === String(id));
             if (!topping) return;
 
             if (confirm(`Bạn có chắc chắn muốn xóa topping "${topping.name}"?`)) {
-                storeToppings = storeToppings.filter(t => t.id !== id);
+                storeToppings = storeToppings.filter(t => String(t.id) !== String(id));
                 localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                if (/^\d+$/.test(String(topping.id))) {
+                    fetch('/api/toppings/' + topping.id, { method: 'DELETE' })
+                        .then(r => toastIfServerRejected(r, 'Không xóa được topping trên máy chủ')).catch(() => {});
+                }
                 renderToppingsManager();
                 showToast(`✓ Đã xóa topping "${topping.name}"`, 'info');
 
@@ -2595,6 +2623,22 @@
                     localStorage.setItem('admin_store_menu', JSON.stringify(storeMenu));
                     renderMenu();
                 }
+
+                // 3b. Topping: máy chủ có dữ liệu thì lấy về; máy chủ chưa có thì đẩy topping cục bộ lên (lần đồng bộ đầu tiên)
+                try {
+                    const topRes = await fetch('/api/toppings');
+                    const topData = await topRes.json();
+                    if (topData.source === 'Neon DB' && Array.isArray(topData.data)) {
+                        if (topData.data.length > 0) {
+                            storeToppings = topData.data.filter(t => t.IsAvailable !== false).map(t => ({ id: t.ToppingID, name: t.ToppingName, price: Number(t.Price) }));
+                            localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                            syncedCount += storeToppings.length;
+                        } else {
+                            for (const t of storeToppings) await syncToppingToServer(t);
+                        }
+                        try { renderToppingsManager(); } catch (e) {}
+                    }
+                } catch (e) {}
 
                 // 4. Kéo hóa đơn đã thanh toán từ các máy POS khác (gộp theo mã hóa đơn, không ghi đè bản cục bộ)
                 try {

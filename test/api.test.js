@@ -228,6 +228,40 @@ test('đối chiếu giá: khớp, sai giá, sai phép tính, chế độ nghiê
     } finally { delete process.env.STRICT_PRICE_CHECK; }
 });
 
+test('topping: CRUD, phân quyền, dùng để đối chiếu giá hóa đơn', async () => {
+    const manager = await login('manager', 'Manager@2026!');
+    const cashier = await login('cashier', 'Cashier@1234!');
+    const name = 'Topping Test ' + Date.now().toString(36);
+    assert.equal((await call('GET', '/toppings')).status, 401);
+    assert.equal((await call('POST', '/toppings', { token: cashier, body: { name, price: 5000 } })).status, 403);
+    assert.equal((await call('POST', '/toppings', { token: manager, body: { name: '', price: 5000 } })).status, 400);
+    assert.equal((await call('POST', '/toppings', { token: manager, body: { name, price: -1 } })).status, 400);
+    assert.equal((await call('POST', '/toppings', { token: manager, body: { name, price: 12.5 } })).status, 400);
+    const made = await call('POST', '/toppings', { token: manager, body: { id: 'top-9', name, price: 7000 } });
+    assert.equal(made.status, 200);
+    const tid = made.json.data.ToppingID;
+    assert.ok(Number.isInteger(tid));
+    const list = (await call('GET', '/toppings', { token: cashier })).json.data;
+    assert.equal(Number(list.find(x => x.ToppingID === tid).Price), 7000);
+    // gửi lại cùng tên không tạo bản trùng (cập nhật giá)
+    await call('POST', '/toppings', { token: manager, body: { name, price: 8000 } });
+    const again = (await call('GET', '/toppings', { token: manager })).json.data.filter(x => x.ToppingName === name);
+    assert.equal(again.length, 1);
+    assert.equal(Number(again[0].Price), 8000);
+    // hóa đơn dùng topping này: đúng giá -> Verified, topping khác giá DB -> Unverified
+    const mk = (price, code) => ({ code, tableId: '2', tableName: 'Bàn 02', payMethod: 'Tiền mặt', subtotal: 35000 + price, discount: 0, tax: 0, total: 35000 + price,
+        items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000 + price, quantity: 1, size: 'M', note: 'Size M', toppings: [{ name, price }] }] });
+    const c1 = 'INV-TP1' + Date.now().toString(36), c2 = 'INV-TP2' + Date.now().toString(36);
+    await call('POST', '/orders', { token: cashier, body: mk(8000, c1) });
+    await call('POST', '/orders', { token: cashier, body: mk(3000, c2) });
+    const orders = (await call('GET', '/orders', { token: manager })).json.data;
+    assert.equal(orders.find(o => o.OrderCode === c1).PriceCheck, 'Verified');
+    assert.equal(orders.find(o => o.OrderCode === c2).PriceCheck, 'Unverified');
+    assert.equal((await call('DELETE', '/toppings/' + tid, { token: cashier })).status, 403);
+    assert.equal((await call('DELETE', '/toppings/' + tid, { token: manager })).status, 200);
+    assert.ok(!(await call('GET', '/toppings', { token: manager })).json.data.some(x => x.ToppingID === tid));
+});
+
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập
 test('rate limit đăng nhập sai', async () => {
     let last;
