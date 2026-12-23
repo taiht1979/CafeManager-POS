@@ -1536,7 +1536,10 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(itemPayload)
             })
-            .then(res => res.json())
+            .then(async res => {
+                await toastIfServerRejected(res.clone(), 'Không lưu được món lên máy chủ');
+                return res.json();
+            })
             .then(data => {
                 if (data && data.success && data.data && data.data.ItemID) {
                     targetItem.id = data.data.ItemID;
@@ -1567,7 +1570,7 @@
                 }
 
                 // Gửi lệnh xóa lên Neon API
-                fetch(`/api/menu/${id}`, { method: 'DELETE' }).catch(() => {});
+                fetch(`/api/menu/${id}`, { method: 'DELETE' }).then(r => toastIfServerRejected(r, 'Không xóa được món trên máy chủ')).catch(() => {});
 
                 renderMenu();
                 showToast(`✓ Đã xóa món "${item.name}"`, 'info');
@@ -1971,7 +1974,7 @@
                 showToast(`✓ Đã xóa tài khoản "${staff.name}"`, 'info');
 
                 try {
-                    fetch(`/api/staff/${id}`, { method: 'DELETE' }).catch(() => {});
+                    fetch(`/api/staff/${id}`, { method: 'DELETE' }).then(r => toastIfServerRejected(r, 'Không xóa được nhân viên trên máy chủ')).catch(() => {});
                 } catch (e) {}
             }
         }
@@ -2191,6 +2194,15 @@
 
         function openUpgradeModal() {
             alert('Mở cổng nâng cấp gói Enterprise');
+        }
+
+        // Báo lỗi khi server từ chối (4xx/5xx có nội dung lỗi); mất mạng thì im lặng vì dữ liệu đã lưu cục bộ
+        async function toastIfServerRejected(res, prefix) {
+            if (!res || res.ok) return;
+            let msg = '';
+            try { msg = (await res.json()).error || ''; } catch (e) {}
+            if (res.status === 401) msg = msg || 'Phiên đăng nhập hết hạn, vui lòng đăng nhập lại!';
+            if (msg) showToast('⚠️ ' + prefix + ': ' + msg, 'error');
         }
 
         function showToast(msg, type = 'info') {
