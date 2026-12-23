@@ -96,3 +96,19 @@ ALTER TABLE Orders ADD COLUMN IF NOT EXISTS CancelledBy VARCHAR(100);
 ALTER TABLE OrderDetails ALTER COLUMN ItemID DROP NOT NULL;
 ALTER TABLE OrderDetails DROP CONSTRAINT IF EXISTS orderdetails_itemid_fkey;
 ALTER TABLE OrderDetails ADD CONSTRAINT orderdetails_itemid_fkey FOREIGN KEY (ItemID) REFERENCES MenuItems(ItemID) ON DELETE SET NULL;
+
+-- Phiếu pha chế cho màn hình Barista (KDS)
+CREATE TABLE IF NOT EXISTS KitchenTickets (
+    TicketID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TicketCode VARCHAR(30) NOT NULL,
+    TableRef VARCHAR(20),
+    TableName VARCHAR(80),
+    WaiterName VARCHAR(100),
+    Status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (Status IN ('pending', 'brewing', 'ready', 'archived')),
+    Items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT UQ_KitchenTickets_Store_Code UNIQUE (StoreID, TicketCode)
+);
+CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);

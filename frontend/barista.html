@@ -316,7 +316,9 @@
 
         function loadOrders() {
             orders = JSON.parse(localStorage.getItem('barista_orders') || 'null');
-            if (!orders || orders.length === 0) {
+            if ((!orders || orders.length === 0) && hasServerSession()) {
+                orders = []; // đã đăng nhập thật: dữ liệu lấy từ máy chủ, không nạp đơn mẫu
+            } else if (!orders || orders.length === 0) {
                 // Initial Sample orders if empty
                 orders = [
                     {
@@ -348,6 +350,86 @@
                 saveOrders();
             }
         }
+
+        // ==========================================
+        // ĐỒNG BỘ PHIẾU PHA CHẾ VỚI MÁY CHỦ (Neon DB)
+        // Máy chủ là nguồn sự thật cho phiếu đã có trên server; phiếu chưa đồng bộ (mất mạng) vẫn giữ cục bộ.
+        // ==========================================
+        function hasServerSession() {
+            return /^[\w-]+\.[\w-]+\.[\w-]+$/.test(localStorage.getItem('cafemanager_auth_token') || '');
+        }
+
+        const pendingTicketStatus = {}; // mã phiếu -> trạng thái đang chờ gửi lên server
+        const TICKET_MAX_AGE_MS = 24 * 3600 * 1000;
+
+        async function sendTicketStatus(code, status) {
+            const r = await fetch('/api/barista/tickets/' + encodeURIComponent(code), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status })
+            });
+            // 400/404: phiếu cục bộ chưa từng lên server hoặc trạng thái lạ -> bỏ qua, không thử lại mãi
+            if (r.ok || r.status === 400 || r.status === 404) delete pendingTicketStatus[code];
+            return r;
+        }
+
+        function pushTicketStatus(code, status) {
+            if (!hasServerSession()) return;
+            pendingTicketStatus[code] = status;
+            sendTicketStatus(code, status).catch(() => {});
+        }
+
+        function mapServerTicket(t) {
+            const created = new Date(t.CreatedAt).getTime();
+            return {
+                id: t.TicketCode, tableId: t.TableRef, tableName: t.TableName, waiterName: t.WaiterName,
+                time: new Date(created).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                status: t.Status, timestamp: created, items: t.Items || [], fromServer: true
+            };
+        }
+
+        let ticketPollFirstRun = true;
+        async function pollServerTickets() {
+            if (!hasServerSession()) return;
+            try {
+                for (const [code, status] of Object.entries(pendingTicketStatus)) {
+                    const r = await sendTicketStatus(code, status);
+                    if (!r.ok && r.status !== 400 && r.status !== 404) break; // vẫn lỗi, thử lại ở lần poll sau
+                }
+                const res = await fetch('/api/barista/tickets');
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!data || !Array.isArray(data.data)) return;
+
+                const serverCodes = new Set(data.data.map(t => t.TicketCode));
+                let changed = false, newTickets = [];
+                data.data.forEach(t => {
+                    if (pendingTicketStatus[t.TicketCode]) return; // đang chờ đẩy trạng thái mới lên, không ghi đè
+                    const local = orders.find(o => o.id === t.TicketCode);
+                    if (!local) { const m = mapServerTicket(t); orders.push(m); newTickets.push(m); changed = true; }
+                    else {
+                        if (!local.fromServer) { local.fromServer = true; changed = true; }
+                        if (local.status !== t.Status) { local.status = t.Status; changed = true; }
+                    }
+                });
+                const now = Date.now();
+                const kept = orders.filter(o => pendingTicketStatus[o.id] || serverCodes.has(o.id)
+                    ? true
+                    : !(o.fromServer || now - o.timestamp > TICKET_MAX_AGE_MS)); // đã lưu trữ ở máy khác / quá cũ
+                if (kept.length !== orders.length) { orders = kept; changed = true; }
+
+                if (changed) {
+                    saveOrders();
+                    renderBoard();
+                    if (newTickets.length && !ticketPollFirstRun) {
+                        playDingChime();
+                        showKdsToast(`🔔 ĐƠN MỚI TỪ ${newTickets[0].tableName || 'BÀN'}!`);
+                    }
+                }
+                ticketPollFirstRun = false;
+            } catch (e) { /* mất mạng: giữ dữ liệu cục bộ */ }
+        }
+        window.addEventListener('load', () => { pollServerTickets(); setInterval(pollServerTickets, 5000); });
 
         function saveOrders() {
             localStorage.setItem('barista_orders', JSON.stringify(orders));
@@ -483,6 +565,7 @@
             order.status = newStatus;
             saveOrders();
             renderBoard();
+            pushTicketStatus(ticketId, newStatus);
 
             if (newStatus === 'ready') {
                 showKdsToast(`✓ Đã pha xong đơn của ${order.tableName}! Báo phục vụ bưng ra.`);
@@ -496,6 +579,7 @@
         }
 
         function archiveTicket(ticketId) {
+            pushTicketStatus(ticketId, 'archived');
             orders = orders.filter(o => o.id !== ticketId);
             saveOrders();
             renderBoard();

@@ -289,6 +289,24 @@ CREATE INDEX idx_OrderDetails_Store_Barista ON OrderDetails(StoreID, BaristaStat
 CREATE INDEX idx_OrderDetails_Order ON OrderDetails(OrderID);
 
 -- =============================================================================
+-- 10. PHIẾU PHA CHẾ (KitchenTickets) - Đơn waiter bắn sang màn hình Barista (KDS)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS KitchenTickets (
+    TicketID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TicketCode VARCHAR(30) NOT NULL,
+    TableRef VARCHAR(20),
+    TableName VARCHAR(80),
+    WaiterName VARCHAR(100),
+    Status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (Status IN ('pending', 'brewing', 'ready', 'archived')),
+    Items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT UQ_KitchenTickets_Store_Code UNIQUE (StoreID, TicketCode)
+);
+CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);
+
+-- =============================================================================
 -- 9. RÀNG BUỘC KIỂM TRA HẠN MỨC GÓI SAAS (Trigger Quota Enforcement)
 -- Tự động ngăn chặn tạo số lượng Bàn vượt quá MaxTables quy định trong gói Plans
 -- =============================================================================

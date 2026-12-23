@@ -1,3 +1,4 @@
+// Với DATABASE_URL (Postgres thật) cần DB sạch mỗi lần chạy: các test tạo nhân viên/đơn hàng cố định.
 // Chạy: npm test   (mock mode) hoặc DATABASE_URL=... npm test (kiểm thử với Postgres thật)
 process.env.NODE_ENV = 'development';
 process.env.VERCEL = '';
@@ -34,7 +35,7 @@ test('đăng nhập đúng/sai mật khẩu, PIN không thay được mật kh�
 });
 
 test('API không có token bị chặn; token giả/không chữ ký bị từ chối', async () => {
-    for (const p of ['/staff', '/menu', '/tables', '/orders', '/stores', '/barista/queue']) {
+    for (const p of ['/staff', '/menu', '/tables', '/orders', '/stores', '/barista/tickets']) {
         assert.equal((await call('GET', p)).status, 401, p);
     }
     assert.equal((await call('DELETE', '/staff/5')).status, 401);
@@ -154,6 +155,34 @@ test('hóa đơn POS: lưu, idempotent, chi tiết, hủy, kiểm tra dữ liệ
     assert.equal((await call('POST', '/orders/void', { token: manager, body: { code, reason: 'test' } })).status, 200);
     const after = (await call('GET', '/orders', { token: manager })).json.data.find(o => o.OrderCode === code);
     assert.equal(after.OrderStatus, 'Cancelled');
+});
+
+test('phiếu barista: waiter bắn đơn, barista đổi trạng thái, idempotent, phân quyền', async () => {
+    const waiter = await login('waiter', 'Waiter@2345!');
+    const barista = await login('barista', 'Barista@3456!');
+    const manager = await login('manager', 'Manager@2026!');
+    const code = 'TKT-T' + Date.now().toString(36);
+    const body = { code, tableId: '3', tableName: 'Bàn 03', waiterName: 'Hoàng Nhân', items: [{ name: 'Cà phê muối', size: 'M', quantity: 2, note: 'Size M • Ít đá' }] };
+    assert.equal((await call('POST', '/barista/tickets', { body })).status, 401);
+    assert.equal((await call('POST', '/barista/tickets', { token: barista, body })).status, 403);
+    assert.equal((await call('POST', '/barista/tickets', { token: waiter, body: { ...body, items: [] } })).status, 400);
+    assert.equal((await call('POST', '/barista/tickets', { token: waiter, body: { ...body, code: 'a b' } })).status, 400);
+    const a = await call('POST', '/barista/tickets', { token: waiter, body });
+    assert.equal(a.status, 200); assert.equal(a.json.duplicate, false);
+    assert.equal((await call('POST', '/barista/tickets', { token: waiter, body })).json.duplicate, true);
+    let list = (await call('GET', '/barista/tickets', { token: barista })).json.data.filter(t => t.TicketCode === code);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].Status, 'pending');
+    assert.equal(list[0].Items[0].quantity, 2);
+    assert.equal((await call('PATCH', '/barista/tickets/' + code, { token: waiter, body: { status: 'brewing' } })).status, 403);
+    assert.equal((await call('PATCH', '/barista/tickets/' + code, { token: barista, body: { status: 'xyz' } })).status, 400);
+    assert.equal((await call('PATCH', '/barista/tickets/KHONGCO', { token: barista, body: { status: 'ready' } })).status, 404);
+    assert.equal((await call('PATCH', '/barista/tickets/' + code, { token: barista, body: { status: 'brewing' } })).status, 200);
+    list = (await call('GET', '/barista/tickets', { token: manager })).json.data.filter(t => t.TicketCode === code);
+    assert.equal(list[0].Status, 'brewing');
+    assert.equal((await call('PATCH', '/barista/tickets/' + code, { token: barista, body: { status: 'archived' } })).status, 200);
+    list = (await call('GET', '/barista/tickets', { token: barista })).json.data.filter(t => t.TicketCode === code);
+    assert.equal(list.length, 0, 'phiếu đã lưu trữ không còn trong danh sách đang hoạt động');
 });
 
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập

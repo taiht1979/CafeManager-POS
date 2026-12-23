@@ -70,7 +70,6 @@ function getDefaultScreenForRole(role) {
 
 let mockOrders = [];
 let mockTableSeq = 1000; // ID bàn mock nhỏ hơn ngưỡng timestamp của client (1e9)
-let mockBaristaQueue = [];
 
 
 const { requireAuth, MANAGER_ROLES, STORE_ROLES } = auth;
@@ -689,15 +688,95 @@ app.post('/api/orders/void', requireAuth(...MANAGER_ROLES), async (req, res) => 
 });
 
 // =============================================================================
-// BARISTA KDS (hàng đợi lưu trong bộ nhớ, tách theo quán)
+// BARISTA KDS: phiếu pha chế (waiter bắn đơn -> barista nhận/pha/xong -> lưu trữ)
 // =============================================================================
-app.get('/api/barista/queue', requireAuth('Barista', ...MANAGER_ROLES, 'Cashier', 'Waiter'), (req, res) => {
-    res.json({ success: true, data: mockBaristaQueue.filter(t => t.StoreID === req.storeId) });
+const TICKET_STATUSES = ['pending', 'brewing', 'ready', 'archived'];
+const TICKET_TTL_MS = 24 * 3600 * 1000; // chỉ hiện phiếu trong 24 giờ gần nhất
+let mockTickets = [];
+
+function parseTicketPayload(body) {
+    const b = body || {};
+    const code = String(b.code || '').trim();
+    if (!/^[A-Za-z0-9_-]{3,30}$/.test(code)) return { error: 'Mã phiếu không hợp lệ!' };
+    if (!Array.isArray(b.items) || b.items.length === 0 || b.items.length > 100) return { error: 'Phiếu phải có từ 1 đến 100 món!' };
+    const items = [];
+    for (const it of b.items) {
+        const quantity = Number(it && it.quantity);
+        const name = String((it && it.name) || '').trim().slice(0, 150);
+        if (!name || !Number.isInteger(quantity) || quantity <= 0 || quantity > 100) return { error: 'Có món trong phiếu không hợp lệ (tên/số lượng)!' };
+        items.push({ name, quantity, size: String(it.size || '').slice(0, 10), note: String(it.note || '').slice(0, 300) });
+    }
+    return { value: {
+        code, items,
+        tableRef: String(b.tableId === undefined || b.tableId === null ? '' : b.tableId).slice(0, 20),
+        tableName: String(b.tableName || '').slice(0, 80),
+        waiterName: String(b.waiterName || '').slice(0, 100)
+    } };
+}
+
+app.get('/api/barista/tickets', requireAuth('Barista', 'Cashier', 'Waiter', ...MANAGER_ROLES), async (req, res) => {
+    if (db.isConfigured()) {
+        try {
+            const r = await db.query(`
+                SELECT * FROM KitchenTickets
+                WHERE StoreID = $1 AND Status <> 'archived' AND CreatedAt > CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                ORDER BY CreatedAt ASC LIMIT 200`, [req.storeId]);
+            return res.json({ success: true, data: r.rows, source: 'Neon DB' });
+        } catch (e) {
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    const now = Date.now();
+    res.json({ success: true, source: 'Mock Data', data: mockTickets.filter(t => t.StoreID === req.storeId && t.Status !== 'archived' && now - new Date(t.CreatedAt).getTime() < TICKET_TTL_MS) });
 });
 
-app.post('/api/barista/queue', requireAuth('Cashier', 'Waiter', ...MANAGER_ROLES), (req, res) => {
-    mockBaristaQueue.push({ ...(req.body || {}), StoreID: req.storeId });
-    res.json({ success: true, message: 'Đã bắn vé sang hàng đợi Barista' });
+// Bắn đơn sang Barista (idempotent theo mã phiếu)
+app.post('/api/barista/tickets', requireAuth('Waiter', 'Cashier', ...MANAGER_ROLES), async (req, res) => {
+    const parsed = parseTicketPayload(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, error: parsed.error });
+    const t = parsed.value;
+
+    if (db.isConfigured()) {
+        try {
+            const ins = await db.query(`
+                INSERT INTO KitchenTickets (StoreID, TicketCode, TableRef, TableName, WaiterName, Items)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (StoreID, TicketCode) DO NOTHING
+                RETURNING *`, [req.storeId, t.code, t.tableRef, t.tableName, t.waiterName, JSON.stringify(t.items)]);
+            if (ins.rows[0]) return res.json({ success: true, duplicate: false, data: ins.rows[0] });
+            const ex = await db.query('SELECT * FROM KitchenTickets WHERE StoreID = $1 AND TicketCode = $2', [req.storeId, t.code]);
+            return res.json({ success: true, duplicate: true, data: ex.rows[0] });
+        } catch (e) {
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    const dup = mockTickets.find(x => x.StoreID === req.storeId && x.TicketCode === t.code);
+    if (dup) return res.json({ success: true, duplicate: true, data: dup });
+    const row = { TicketID: mockTickets.length + 1, StoreID: req.storeId, TicketCode: t.code, TableRef: t.tableRef, TableName: t.tableName,
+        WaiterName: t.waiterName, Status: 'pending', Items: t.items, CreatedAt: new Date().toISOString(), UpdatedAt: new Date().toISOString() };
+    mockTickets.push(row);
+    res.json({ success: true, duplicate: false, data: row });
+});
+
+// Đổi trạng thái phiếu: pending -> brewing -> ready -> archived
+app.patch('/api/barista/tickets/:code', requireAuth('Barista', ...MANAGER_ROLES), async (req, res) => {
+    const status = String((req.body || {}).status || '');
+    if (!TICKET_STATUSES.includes(status)) return res.status(400).json({ success: false, error: 'Trạng thái phiếu không hợp lệ!' });
+    const code = req.params.code;
+
+    if (db.isConfigured()) {
+        try {
+            const r = await db.query('UPDATE KitchenTickets SET Status = $1, UpdatedAt = CURRENT_TIMESTAMP WHERE StoreID = $2 AND TicketCode = $3 RETURNING *', [status, req.storeId, code]);
+            if (!r.rows[0]) return res.status(404).json({ success: false, error: 'Không tìm thấy phiếu!' });
+            return res.json({ success: true, data: r.rows[0] });
+        } catch (e) {
+            return res.status(500).json({ success: false, error: e.message });
+        }
+    }
+    const row = mockTickets.find(x => x.StoreID === req.storeId && x.TicketCode === code);
+    if (!row) return res.status(404).json({ success: false, error: 'Không tìm thấy phiếu!' });
+    row.Status = status; row.UpdatedAt = new Date().toISOString();
+    res.json({ success: true, data: row });
 });
 
 // Xử lý lỗi chung: trả JSON thay vì HTML stack trace
