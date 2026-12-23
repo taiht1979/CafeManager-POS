@@ -91,3 +91,8 @@ SELECT setval(pg_get_serial_sequence('Customers', 'customerid'), COALESCE((SELEC
 -- Cột phục vụ API hủy hóa đơn (/api/orders/void)
 ALTER TABLE Orders ADD COLUMN IF NOT EXISTS CancelReason TEXT;
 ALTER TABLE Orders ADD COLUMN IF NOT EXISTS CancelledBy VARCHAR(100);
+
+-- Cho phép lưu hóa đơn POS có món không còn trong thực đơn DB (giữ tên món ở ItemNameSnapshot)
+ALTER TABLE OrderDetails ALTER COLUMN ItemID DROP NOT NULL;
+ALTER TABLE OrderDetails DROP CONSTRAINT IF EXISTS orderdetails_itemid_fkey;
+ALTER TABLE OrderDetails ADD CONSTRAINT orderdetails_itemid_fkey FOREIGN KEY (ItemID) REFERENCES MenuItems(ItemID) ON DELETE SET NULL;

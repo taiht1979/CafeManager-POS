@@ -66,6 +66,30 @@ async function query(text, params) {
 }
 
 /**
+ * Chạy nhiều câu lệnh trong 1 transaction. fn nhận hàm query(text, params) cùng kiểu với query() ở trên.
+ */
+async function transaction(fn) {
+    if (!pool) throw new Error('DATABASE_URL chưa được cấu hình.');
+    const client = await pool.connect();
+    const q = async (text, params) => {
+        const res = await client.query(text, params);
+        if (Array.isArray(res.rows)) res.rows = res.rows.map(restoreRowCase);
+        return res;
+    };
+    try {
+        await client.query('BEGIN');
+        const out = await fn(q);
+        await client.query('COMMIT');
+        return out;
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
  * Kiểm tra kết nối tới Neon DB
  */
 async function testConnection() {
@@ -94,6 +118,7 @@ async function testConnection() {
 
 module.exports = {
     query,
+    transaction,
     testConnection,
     isConfigured: () => !!connectionString,
     getPool: () => pool

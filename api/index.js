@@ -539,17 +539,127 @@ app.delete('/api/staff/:id', requireAuth(...MANAGER_ROLES), async (req, res) => 
 // =============================================================================
 // ORDERS
 // =============================================================================
+const PAY_METHOD_MAP = { 'tiền mặt': 'Cash', cash: 'Cash', 'vietqr napas': 'VietQR', vietqr: 'VietQR', 'thẻ pos': 'Card', card: 'Card', momo: 'Momo', zalopay: 'ZaloPay' };
+
+const money = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 1e10 ? Math.round(n) : null;
+};
+
+// Kiểm tra & chuẩn hóa payload hóa đơn từ POS. Trả { error } hoặc { value }.
+function parseInvoicePayload(body) {
+    const b = body || {};
+    const code = String(b.code || '').trim();
+    if (!code || code.length > 50) return { error: 'Mã hóa đơn không hợp lệ!' };
+    if (!Array.isArray(b.items) || b.items.length === 0 || b.items.length > 200) return { error: 'Hóa đơn phải có từ 1 đến 200 món!' };
+    const items = [];
+    for (const it of b.items) {
+        const quantity = Number(it && it.quantity);
+        const unitPrice = money(it && it.unitPrice);
+        const lineTotal = money(it && (it.itemTotal !== undefined ? it.itemTotal : unitPrice * quantity));
+        const name = String((it && it.name) || '').trim().slice(0, 150);
+        if (!name || !Number.isInteger(quantity) || quantity <= 0 || quantity > 1000 || unitPrice === null || lineTotal === null) {
+            return { error: 'Có món trong hóa đơn không hợp lệ (tên/số lượng/đơn giá)!' };
+        }
+        const note = String(it.note || '').slice(0, 500);
+        const sizeMatch = /Size\s*([SML])\b/i.exec(note);
+        const itemId = Number.isInteger(Number(it.id)) && Number(it.id) > 0 && Number(it.id) < 1000000000 ? Number(it.id) : null;
+        items.push({ itemId, name, unitPrice, quantity, lineTotal, note, size: sizeMatch ? sizeMatch[1].toUpperCase() : 'M' });
+    }
+    const subtotal = money(b.subtotal), discount = money(b.discount || 0), tax = money(b.tax || 0), total = money(b.total);
+    if (subtotal === null || discount === null || tax === null || total === null) return { error: 'Số tiền hóa đơn không hợp lệ!' };
+    const payMethod = PAY_METHOD_MAP[String(b.payMethod || '').trim().toLowerCase()] || 'Cash';
+    const rawTable = String(b.tableId === undefined || b.tableId === null ? '' : b.tableId);
+    const isTakeAway = rawTable === 'takeaway';
+    const tableId = /^\d+$/.test(rawTable) && Number(rawTable) < 1000000000 ? Number(rawTable) : null;
+    const tableName = String(b.tableName || '').slice(0, 80);
+    return { value: { code, items, subtotal, discount, tax, total, payMethod, isTakeAway, tableId, tableName } };
+}
+
 app.get('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, res) => {
     const storeId = req.storeId;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
+    const withDetails = req.query.details === '1';
     if (db.isConfigured()) {
         try {
-            const result = await db.query('SELECT * FROM Orders WHERE StoreID = $1 ORDER BY OrderID DESC LIMIT 50', [storeId]);
-            return res.json({ success: true, data: result.rows, source: 'Neon DB' });
+            const result = await db.query('SELECT * FROM Orders WHERE StoreID = $1 ORDER BY OrderID DESC LIMIT $2', [storeId, limit]);
+            const orders = result.rows;
+            if (withDetails && orders.length) {
+                const det = await db.query(
+                    'SELECT OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, CustomerNote, TotalLineAmount FROM OrderDetails WHERE StoreID = $1 AND OrderID = ANY($2) ORDER BY OrderDetailID',
+                    [storeId, orders.map(o => o.OrderID)]);
+                const byOrder = {};
+                det.rows.forEach(d => { (byOrder[d.OrderID] = byOrder[d.OrderID] || []).push(d); });
+                orders.forEach(o => { o.Items = byOrder[o.OrderID] || []; });
+            }
+            return res.json({ success: true, data: orders, source: 'Neon DB' });
         } catch (e) {
             console.warn('Lỗi truy vấn Neon:', e.message);
         }
     }
-    res.json({ success: true, data: mockOrders.filter(o => o.StoreID === storeId), source: 'Mock Data' });
+    res.json({ success: true, data: mockOrders.filter(o => o.StoreID === storeId).slice(0, limit), source: 'Mock Data' });
+});
+
+// Ghi hóa đơn đã thanh toán từ POS (idempotent theo mã hóa đơn: gửi lại cùng mã không tạo bản ghi trùng)
+app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, res) => {
+    const parsed = parseInvoicePayload(req.body);
+    if (parsed.error) return res.status(400).json({ success: false, error: parsed.error });
+    const inv = parsed.value;
+    const storeId = req.storeId;
+    const note = [inv.tableName, req.body.cashier ? `Thu ngân: ${String(req.body.cashier).slice(0, 60)}` : ''].filter(Boolean).join(' | ');
+
+    if (db.isConfigured()) {
+        try {
+            const out = await db.transaction(async (q) => {
+                let tableId = null;
+                if (inv.tableId) {
+                    const t = await q('SELECT TableID FROM Tables WHERE TableID = $1 AND StoreID = $2', [inv.tableId, storeId]);
+                    tableId = t.rows[0] ? t.rows[0].TableID : null;
+                }
+                const created = await q(`
+                    INSERT INTO Orders (StoreID, OrderCode, TableID, CashierUserID, OrderType, OrderStatus, PaymentStatus, PaymentMethod,
+                                        Subtotal, DiscountAmount, TaxAmount, TotalAmount, CashierNote, ClosedAt)
+                    VALUES ($1, $2, $3, $4, $5, 'Completed', 'Paid', $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
+                    ON CONFLICT (StoreID, OrderCode) DO NOTHING
+                    RETURNING *`,
+                    [storeId, inv.code, tableId, req.auth.uid || null, inv.isTakeAway ? 'TakeAway' : 'DineIn', inv.payMethod,
+                     inv.subtotal, inv.discount, inv.tax, inv.total, note]);
+                if (!created.rows[0]) {
+                    const existing = await q('SELECT * FROM Orders WHERE StoreID = $1 AND OrderCode = $2', [storeId, inv.code]);
+                    return { order: existing.rows[0], duplicate: true };
+                }
+                const order = created.rows[0];
+                const ids = inv.items.map(i => i.itemId).filter(Boolean);
+                const known = new Set();
+                if (ids.length) {
+                    const r = await q('SELECT ItemID FROM MenuItems WHERE StoreID = $1 AND ItemID = ANY($2)', [storeId, ids]);
+                    r.rows.forEach(x => known.add(x.ItemID));
+                }
+                for (const it of inv.items) {
+                    await q(`
+                        INSERT INTO OrderDetails (StoreID, OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, TotalLineAmount, BaristaStatus, CustomerNote)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Served', $9)`,
+                        [storeId, order.OrderID, known.has(it.itemId) ? it.itemId : null, it.name, it.unitPrice, it.quantity, it.size, it.lineTotal, it.note]);
+                }
+                return { order, duplicate: false };
+            });
+            return res.json({ success: true, duplicate: out.duplicate, message: out.duplicate ? 'Hóa đơn đã tồn tại' : 'Đã lưu hóa đơn', data: out.order });
+        } catch (e) {
+            console.error('Lỗi lưu hóa đơn:', e.message);
+            return res.status(500).json({ success: false, error: 'Không lưu được hóa đơn: ' + e.message });
+        }
+    }
+
+    const dup = mockOrders.find(o => o.StoreID === storeId && o.OrderCode === inv.code);
+    if (dup) return res.json({ success: true, duplicate: true, message: 'Hóa đơn đã tồn tại', data: dup });
+    const order = {
+        OrderID: mockOrders.length + 1, StoreID: storeId, OrderCode: inv.code, OrderStatus: 'Completed', PaymentStatus: 'Paid',
+        PaymentMethod: inv.payMethod, OrderType: inv.isTakeAway ? 'TakeAway' : 'DineIn', Subtotal: inv.subtotal, DiscountAmount: inv.discount,
+        TaxAmount: inv.tax, TotalAmount: inv.total, CashierNote: note, CreatedAt: new Date().toISOString(),
+        Items: inv.items.map(i => ({ ItemID: i.itemId, ItemNameSnapshot: i.name, UnitPrice: i.unitPrice, Quantity: i.quantity, Size: i.size, CustomerNote: i.note, TotalLineAmount: i.lineTotal }))
+    };
+    mockOrders.unshift(order);
+    res.json({ success: true, duplicate: false, message: 'Đã lưu hóa đơn (Mock)', data: order });
 });
 
 // Hủy hóa đơn: chỉ quản lý (kiểm tra vai trò từ token, không dùng PIN cố định)
@@ -572,7 +682,10 @@ app.post('/api/orders/void', requireAuth(...MANAGER_ROLES), async (req, res) => 
             return res.status(500).json({ error: e.message });
         }
     }
-    res.json({ success: true, message: `✓ Đã hủy hóa đơn ${code} theo ủy quyền của ${managerName}` });
+    const mo = mockOrders.find(o => o.StoreID === req.storeId && o.OrderCode === code);
+    if (!mo) return res.status(404).json({ error: 'Không tìm thấy hóa đơn!' });
+    Object.assign(mo, { OrderStatus: 'Cancelled', CancelReason: reason || 'Quản lý duyệt hủy', CancelledBy: managerName });
+    res.json({ success: true, message: `✓ Đã hủy hóa đơn ${code} theo ủy quyền của ${managerName}`, data: mo });
 });
 
 // =============================================================================

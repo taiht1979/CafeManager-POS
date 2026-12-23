@@ -1516,6 +1516,58 @@
         }
 
         // =========================================================================
+        // ĐỒNG BỘ HÓA ĐƠN LÊN MÁY CHỦ (Neon DB)
+        // Hóa đơn luôn lưu cục bộ trước; hàng đợi 'pos_invoices_unsynced' được gửi lại khi có mạng/đăng nhập lại.
+        // Server idempotent theo mã hóa đơn nên gửi lại nhiều lần không bị trùng.
+        // =========================================================================
+        const parseMoneyText = (t) => parseInt(String(t || '').replace(/[^\d]/g, ''), 10) || 0;
+        let invoiceFlushRunning = false;
+
+        function queueInvoiceForServer(inv) {
+            try {
+                const q = JSON.parse(localStorage.getItem('pos_invoices_unsynced') || '[]');
+                if (!q.includes(inv.code)) q.push(inv.code);
+                localStorage.setItem('pos_invoices_unsynced', JSON.stringify(q));
+            } catch (e) {}
+            flushUnsyncedInvoices();
+        }
+
+        async function flushUnsyncedInvoices() {
+            if (invoiceFlushRunning) return;
+            invoiceFlushRunning = true;
+            try {
+                let queue = JSON.parse(localStorage.getItem('pos_invoices_unsynced') || '[]');
+                for (const code of [...queue]) {
+                    const inv = invoicesHistory.find(i => i.code === code);
+                    let done = !inv; // hóa đơn không còn trong lịch sử -> bỏ khỏi hàng đợi
+                    if (inv) {
+                        try {
+                            const res = await fetch('/api/orders', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    code: inv.code, tableId: inv.tableId, tableName: inv.tableName, payMethod: inv.payMethod, cashier: inv.cashier,
+                                    subtotal: parseMoneyText(inv.subtotal), discount: parseMoneyText(inv.discount), tax: parseMoneyText(inv.vat),
+                                    total: inv.totalAmount, items: inv.items
+                                })
+                            });
+                            if (res.ok) { inv.synced = true; done = true; }
+                            else if (res.status === 400 || res.status === 403) { inv.syncError = true; done = true; showToast('⚠️ Máy chủ từ chối hóa đơn ' + inv.code, 'warning'); }
+                            // 401/5xx/lỗi mạng: giữ lại trong hàng đợi, thử lại sau
+                        } catch (e) { break; }
+                    }
+                    if (done) queue = queue.filter(c => c !== code);
+                }
+                localStorage.setItem('pos_invoices_unsynced', JSON.stringify(queue));
+                localStorage.setItem('pos_invoices_history', JSON.stringify(invoicesHistory));
+            } finally {
+                invoiceFlushRunning = false;
+            }
+        }
+        window.addEventListener('load', () => { setTimeout(flushUnsyncedInvoices, 1500); });
+        setInterval(flushUnsyncedInvoices, 60000);
+
+        // =========================================================================
         // THAO TÁC THANH TOÁN & IN BILL K80
         // =========================================================================
         function executeCheckoutAndPrint() {
@@ -1551,6 +1603,7 @@
 
             invoicesHistory.unshift(newInvoice);
             localStorage.setItem('pos_invoices_history', JSON.stringify(invoicesHistory));
+            queueInvoiceForServer(newInvoice);
 
             // Xóa bàn khỏi danh sách bàn có khách (Trả về Bàn Trống)
             delete tableOrders[currentSelectedTableId];

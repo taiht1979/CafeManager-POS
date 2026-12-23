@@ -188,3 +188,4 @@ Sau khi deploy thành công, bạn có thể truy cập các đường dẫn sau
 - `ALLOWED_ORIGINS` (tùy chọn): danh sách origin được gọi API từ trình duyệt, phân tách bằng dấu phẩy.
 - Sau khi nâng cấp, chạy lại `backend/migration_update_db.sql` trên Neon (thêm cột hủy hóa đơn và đồng bộ sequence). Mật khẩu cũ dạng plaintext sẽ tự được băm khi nhân viên đăng nhập lần kế tiếp.
 - Chạy kiểm thử: `npm test`.
+- Hóa đơn POS được ghi vào bảng `Orders`/`OrderDetails` qua `POST /api/orders`. Cần chạy lại `backend/migration_update_db.sql` để cột `OrderDetails.ItemID` cho phép NULL (món không có trong DB vẫn lưu theo tên).

@@ -113,6 +113,49 @@ test('bàn: thêm bằng id timestamp, sửa, xóa, trạng thái sai bị từ 
     assert.ok(!list.json.data.some(t => t.TableID === tid));
 });
 
+test('hóa đơn POS: lưu, idempotent, chi tiết, hủy, kiểm tra dữ liệu, tách theo quán/vai trò', async () => {
+    const cashier = await login('cashier', 'Cashier@1234!');
+    const manager = await login('manager', 'Manager@2026!');
+    const waiter = await login('waiter', 'Waiter@2345!');
+    const code = 'INV-T' + Date.now();
+    const payload = {
+        code, tableId: '1', tableName: 'Bàn 01', payMethod: 'Tiền mặt', cashier: 'Thu ngân',
+        subtotal: 110000, discount: 0, tax: 8800, total: 118800,
+        items: [
+            { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, note: 'Size L • 100% Đá', itemTotal: 70000 },
+            { id: 1700000000001, name: 'Món không có trong DB', unitPrice: 40000, quantity: 1, note: '', itemTotal: 40000 }
+        ]
+    };
+    assert.equal((await call('POST', '/orders', { token: waiter, body: payload })).status, 403);
+    assert.equal((await call('POST', '/orders', { body: payload })).status, 401);
+    const first = await call('POST', '/orders', { token: cashier, body: payload });
+    assert.equal(first.status, 200);
+    assert.equal(first.json.duplicate, false);
+    const again = await call('POST', '/orders', { token: cashier, body: payload });
+    assert.equal(again.status, 200);
+    assert.equal(again.json.duplicate, true);
+    const bad = [
+        { ...payload, code: 'X1', items: [] },
+        { ...payload, code: 'X2', items: [{ name: 'a', unitPrice: -1, quantity: 1 }] },
+        { ...payload, code: 'X3', items: [{ name: 'a', unitPrice: 1, quantity: 0 }] },
+        { ...payload, code: 'X4', total: 'abc' },
+        { ...payload, code: '' }
+    ];
+    for (const b of bad) assert.equal((await call('POST', '/orders', { token: cashier, body: b })).status, 400);
+    const list = await call('GET', '/orders?details=1', { token: manager });
+    const mine = list.json.data.filter(o => o.OrderCode === code);
+    assert.equal(mine.length, 1, 'gửi lại cùng mã không được tạo trùng');
+    assert.equal(mine[0].PaymentMethod, 'Cash');
+    assert.equal(mine[0].OrderStatus, 'Completed');
+    assert.equal(Number(mine[0].TotalAmount), 118800);
+    assert.equal(mine[0].Items.length, 2);
+    assert.equal(mine[0].Items[0].Size, 'L');
+    assert.equal((await call('POST', '/orders/void', { token: cashier, body: { code } })).status, 403);
+    assert.equal((await call('POST', '/orders/void', { token: manager, body: { code, reason: 'test' } })).status, 200);
+    const after = (await call('GET', '/orders', { token: manager })).json.data.find(o => o.OrderCode === code);
+    assert.equal(after.OrderStatus, 'Cancelled');
+});
+
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập
 test('rate limit đăng nhập sai', async () => {
     let last;

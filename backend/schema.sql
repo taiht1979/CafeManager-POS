@@ -263,7 +263,7 @@ CREATE TABLE IF NOT EXISTS OrderDetails (
     OrderDetailID SERIAL PRIMARY KEY,
     StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
     OrderID INT NOT NULL REFERENCES Orders(OrderID) ON DELETE CASCADE,
-    ItemID INT NOT NULL REFERENCES MenuItems(ItemID) ON DELETE RESTRICT,
+    ItemID INT NULL REFERENCES MenuItems(ItemID) ON DELETE SET NULL,   -- NULL nếu món đã xóa/không có trong DB; tên món vẫn lưu ở ItemNameSnapshot
     
     ItemNameSnapshot VARCHAR(150) NOT NULL,       -- Bảo lưu tên món tại thời điểm bán
     UnitPrice NUMERIC(12, 2) NOT NULL CHECK (UnitPrice >= 0),
