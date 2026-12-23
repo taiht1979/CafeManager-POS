@@ -9,6 +9,7 @@ const ok=(n,c,x='')=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+n+(x?'  ->
  await p.goto(B+'/login.html'); await p.click('#tab-btn-account'); await p.fill('#acc-username','cashier'); await p.fill('#acc-password','Cashier@1234!');
  await Promise.all([p.waitForURL(/pos\.html/,{timeout:8000}).catch(()=>{}),p.click('#btn-submit-account')]); await p.waitForTimeout(1500);
  ok('cashier đăng nhập bằng mật khẩu -> pos.html', p.url().includes('pos.html'), p.url());
+ await p.evaluate(()=>{ localStorage.setItem('pos_table_orders',JSON.stringify(getSampleTableOrders())); reloadTableOrders(); }); await p.waitForTimeout(300);
  const before=await p.evaluate(()=>Object.keys(JSON.parse(localStorage.getItem('pos_table_orders')||'{}')));
  ok('POS nạp được các bàn có khách', before.includes('1')&&before.includes('takeaway'), before.join(','));
  await p.evaluate(()=>selectTable('1')); await p.waitForTimeout(500);

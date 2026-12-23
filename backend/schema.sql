@@ -310,6 +310,20 @@ CREATE TABLE IF NOT EXISTS KitchenTickets (
 CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);
 
 -- =============================================================================
+-- 11. ĐƠN ĐANG MỞ THEO BÀN (OpenOrders) - Đồng bộ giỏ hàng bàn giữa waiter và POS
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS OpenOrders (
+    OpenOrderID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TableKey VARCHAR(20) NOT NULL,                 -- ID bàn (hoặc 'takeaway')
+    Data JSONB NOT NULL,                           -- Giỏ hàng + khách + trạng thái đang mở của bàn
+    Version INT NOT NULL DEFAULT 1,                -- Tăng mỗi lần ghi, dùng để phát hiện xung đột giữa các thiết bị
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedBy VARCHAR(100),
+    CONSTRAINT UQ_OpenOrders_Store_Table UNIQUE (StoreID, TableKey)
+);
+
+-- =============================================================================
 -- 9. RÀNG BUỘC KIỂM TRA HẠN MỨC GÓI SAAS (Trigger Quota Enforcement)
 -- Tự động ngăn chặn tạo số lượng Bàn vượt quá MaxTables quy định trong gói Plans
 -- =============================================================================

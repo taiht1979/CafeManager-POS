@@ -83,6 +83,7 @@
     </style>
     <script src="js/auth.js"></script>
     <script src="js/catalog.js"></script>
+    <script src="js/openorders.js"></script>
 </head>
 <body class="h-full font-sans antialiased bg-slate-950 text-slate-100 flex flex-col">
 
@@ -930,57 +931,63 @@
             localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
         }
 
+        // Đơn mẫu để demo khi chạy offline / mở file trực tiếp (KHÔNG nạp khi đã đăng nhập thật với máy chủ)
+        function getSampleTableOrders() {
+            return {
+            '1': {
+                cart: [
+                    { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, emoji: '☕', note: 'Size M • 100% Đá', itemTotal: 70000 },
+                    { id: 6, name: 'Bánh Tiramisu Truyền Thống', unitPrice: 40000, quantity: 1, emoji: '🍰', note: 'Chuẩn', itemTotal: 40000 }
+                ],
+                customer: null,
+                orderMode: 'dine-in',
+                status: 'occupied',
+                openedAt: Date.now() - 32 * 60 * 1000, // 32 phút trước
+                directDiscount: 0
+            },
+            '3': {
+                cart: [
+                    { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 55000, quantity: 2, emoji: '🪷', note: 'Size L • +Trân Châu Trắng', itemTotal: 110000 },
+                    { id: 4, name: 'Trà Đào Cam Sả Tươi', unitPrice: 42000, quantity: 1, emoji: '🍑', note: 'Size M • Ít đường', itemTotal: 42000 },
+                    { id: 5, name: 'Matcha Đá Xay Hạnh Nhân', unitPrice: 48000, quantity: 1, emoji: '🍃', note: 'Size M • Kem tươi', itemTotal: 48000 }
+                ],
+                customer: { name: 'Nguyễn Văn An', phone: '0901234567', tier: 'Vàng', discountPercent: 10, points: 450 },
+                orderMode: 'dine-in',
+                status: 'billing', // Khách gọi tính tiền / Đã in tạm tính
+                openedAt: Date.now() - 48 * 60 * 1000, // 48 phút trước
+                directDiscount: 0
+            },
+            '6': {
+                cart: [
+                    { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 4, emoji: '☕', note: 'Size M • Uống tại bàn', itemTotal: 140000 },
+                    { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 2, emoji: '🥤', note: 'Size M • Đậm vị', itemTotal: 58000 }
+                ],
+                customer: null,
+                orderMode: 'dine-in',
+                status: 'occupied',
+                openedAt: Date.now() - 18 * 60 * 1000, // 18 phút trước
+                directDiscount: 0
+            },
+            'takeaway': {
+                cart: [
+                    { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 45000, quantity: 1, emoji: '🪷', note: 'Mang đi túi đôi', itemTotal: 45000 },
+                    { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 1, emoji: '🥤', note: 'Mang đi', itemTotal: 29000 }
+                ],
+                customer: null,
+                orderMode: 'take-away',
+                status: 'occupied',
+                openedAt: Date.now() - 8 * 60 * 1000,
+                directDiscount: 0
+            }
+        };
+        }
+
         let tableOrders = JSON.parse(localStorage.getItem('pos_table_orders') || 'null');
-        // Nạp đơn hàng mẫu thực tế cho 3 bàn nếu chưa có để thu ngân có dữ liệu thao tác ngay
+        // Đăng nhập thật: đơn mở lấy từ máy chủ (js/openorders.js), không nạp đơn mẫu để khỏi đẩy dữ liệu giả lên DB
+        const posHasServerSession = !!(window.CafeCatalog && CafeCatalog.hasServerSession());
         if (!tableOrders || Object.keys(tableOrders).length === 0) {
-            tableOrders = {
-                '1': {
-                    cart: [
-                        { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, emoji: '☕', note: 'Size M • 100% Đá', itemTotal: 70000 },
-                        { id: 6, name: 'Bánh Tiramisu Truyền Thống', unitPrice: 40000, quantity: 1, emoji: '🍰', note: 'Chuẩn', itemTotal: 40000 }
-                    ],
-                    customer: null,
-                    orderMode: 'dine-in',
-                    status: 'occupied',
-                    openedAt: Date.now() - 32 * 60 * 1000, // 32 phút trước
-                    directDiscount: 0
-                },
-                '3': {
-                    cart: [
-                        { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 55000, quantity: 2, emoji: '🪷', note: 'Size L • +Trân Châu Trắng', itemTotal: 110000 },
-                        { id: 4, name: 'Trà Đào Cam Sả Tươi', unitPrice: 42000, quantity: 1, emoji: '🍑', note: 'Size M • Ít đường', itemTotal: 42000 },
-                        { id: 5, name: 'Matcha Đá Xay Hạnh Nhân', unitPrice: 48000, quantity: 1, emoji: '🍃', note: 'Size M • Kem tươi', itemTotal: 48000 }
-                    ],
-                    customer: { name: 'Nguyễn Văn An', phone: '0901234567', tier: 'Vàng', discountPercent: 10, points: 450 },
-                    orderMode: 'dine-in',
-                    status: 'billing', // Khách gọi tính tiền / Đã in tạm tính
-                    openedAt: Date.now() - 48 * 60 * 1000, // 48 phút trước
-                    directDiscount: 0
-                },
-                '6': {
-                    cart: [
-                        { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 4, emoji: '☕', note: 'Size M • Uống tại bàn', itemTotal: 140000 },
-                        { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 2, emoji: '🥤', note: 'Size M • Đậm vị', itemTotal: 58000 }
-                    ],
-                    customer: null,
-                    orderMode: 'dine-in',
-                    status: 'occupied',
-                    openedAt: Date.now() - 18 * 60 * 1000, // 18 phút trước
-                    directDiscount: 0
-                },
-                'takeaway': {
-                    cart: [
-                        { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 45000, quantity: 1, emoji: '🪷', note: 'Mang đi túi đôi', itemTotal: 45000 },
-                        { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 1, emoji: '🥤', note: 'Mang đi', itemTotal: 29000 }
-                    ],
-                    customer: null,
-                    orderMode: 'take-away',
-                    status: 'occupied',
-                    openedAt: Date.now() - 8 * 60 * 1000,
-                    directDiscount: 0
-                }
-            };
-            localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
+            tableOrders = posHasServerSession ? {} : getSampleTableOrders();
+            if (!posHasServerSession) localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
         }
 
         let invoicesHistory = JSON.parse(localStorage.getItem('pos_invoices_history') || '[]');
@@ -2111,8 +2118,11 @@
         // =========================================================================
         // INITIALIZATION
         // =========================================================================
-                // Kéo thực đơn + topping mới nhất từ máy chủ (khi đã đăng nhập thật)
-        window.addEventListener('load', () => { CafeCatalog.refresh(); setInterval(() => { CafeCatalog.refresh(); }, 60000); });
+                // Đồng bộ đơn đang mở theo bàn giữa các thiết bị + kéo thực đơn/topping mới nhất (khi đã đăng nhập thật)
+        window.addEventListener('load', () => { CafeOpenOrders.start({
+                    onRemoteChange: () => { try { reloadTableOrders(); } catch (e) {} },
+                    onNotice: (m) => showToast('⚠️ ' + m, 'warning')
+                }); CafeCatalog.refresh(); setInterval(() => { CafeCatalog.refresh(); }, 60000); });
 
         document.addEventListener('DOMContentLoaded', () => {
             // Check auth session

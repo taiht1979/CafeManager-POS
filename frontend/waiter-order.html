@@ -55,6 +55,7 @@
     </style>
     <script src="js/auth.js"></script>
     <script src="js/catalog.js"></script>
+    <script src="js/openorders.js"></script>
 </head>
 <body class="h-[100dvh] font-sans antialiased bg-slate-950 text-slate-100 select-none flex flex-col justify-between overflow-hidden">
 
@@ -428,8 +429,11 @@
         };
 
         // Initialize
-                // Kéo thực đơn + topping mới nhất từ máy chủ (khi đã đăng nhập thật)
-        window.addEventListener('load', () => { CafeCatalog.refresh(() => { try { renderMenu(); } catch (e) {} }); setInterval(() => { CafeCatalog.refresh(() => { try { renderMenu(); } catch (e) {} }); }, 60000); });
+                // Đồng bộ đơn đang mở theo bàn giữa các thiết bị + kéo thực đơn/topping mới nhất (khi đã đăng nhập thật)
+        window.addEventListener('load', () => { CafeOpenOrders.start({
+                    onRemoteChange: () => { try { loadTableOrders(); renderTableSelectionSheet(); updateTableSelectionUI(); } catch (e) {} },
+                    onNotice: (m) => showToast('⚠️ ' + m, 'warning')
+                }); CafeCatalog.refresh(() => { try { renderMenu(); } catch (e) {} }); setInterval(() => { CafeCatalog.refresh(() => { try { renderMenu(); } catch (e) {} }); }, 60000); });
 
         window.addEventListener('DOMContentLoaded', () => {
             loadStaffName();

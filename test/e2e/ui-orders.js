@@ -14,6 +14,9 @@ const dbOrders = (p) => p.evaluate(async () => (await (await fetch('/api/orders?
 (async () => {
   const br = await chromium.launch();
   const { p: pos, errs: posErrs, c: posCtx } = await login(br, 'cashier', 'Cashier@1234!', /pos\.html/);
+  // POS không tự nạp đơn mẫu khi đăng nhập thật: bơm đơn mẫu cho 4 bàn để test thanh toán
+  await pos.evaluate(() => { localStorage.setItem('pos_table_orders', JSON.stringify(getSampleTableOrders())); reloadTableOrders(); });
+  await pos.waitForTimeout(300);
   // 1. Thanh toán online
   await pos.evaluate(() => { selectTable('1'); selectPayTab('cash'); executeCheckoutAndPrint(); });
   await pos.waitForTimeout(2000);

@@ -119,3 +119,15 @@ ALTER TABLE Orders ADD COLUMN IF NOT EXISTS PriceCheckNote TEXT;
 ALTER TABLE Orders DROP CONSTRAINT IF EXISTS orders_pricecheck_check;
 ALTER TABLE Orders ADD CONSTRAINT orders_pricecheck_check CHECK (PriceCheck IN ('Verified', 'Unverified', 'Mismatch'));
 ALTER TABLE OrderDetails ADD COLUMN IF NOT EXISTS ExpectedUnitPrice NUMERIC(12, 2);
+
+-- Đơn đang mở theo bàn (đồng bộ waiter <-> POS)
+CREATE TABLE IF NOT EXISTS OpenOrders (
+    OpenOrderID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TableKey VARCHAR(20) NOT NULL,                 -- ID bàn (hoặc 'takeaway')
+    Data JSONB NOT NULL,                           -- Giỏ hàng + khách + trạng thái đang mở của bàn
+    Version INT NOT NULL DEFAULT 1,                -- Tăng mỗi lần ghi, dùng để phát hiện xung đột giữa các thiết bị
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedBy VARCHAR(100),
+    CONSTRAINT UQ_OpenOrders_Store_Table UNIQUE (StoreID, TableKey)
+);

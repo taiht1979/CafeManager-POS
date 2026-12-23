@@ -262,6 +262,37 @@ test('topping: CRUD, phân quyền, dùng để đối chiếu giá hóa đơn',
     assert.ok(!(await call('GET', '/toppings', { token: manager })).json.data.some(x => x.ToppingID === tid));
 });
 
+test('đơn đang mở theo bàn: tạo, cập nhật có version, xung đột 409, xóa', async () => {
+    const waiter = await login('waiter', 'Waiter@2345!');
+    const cashier = await login('cashier', 'Cashier@1234!');
+    const barista = await login('barista', 'Barista@3456!');
+    const key = 'T' + Date.now().toString(36);
+    const data = (qty) => ({ cart: [{ id: 1, name: 'Cà phê', unitPrice: 35000, quantity: qty, note: 'Size M' }], status: 'occupied' });
+    assert.equal((await call('GET', '/open-orders')).status, 401);
+    assert.equal((await call('GET', '/open-orders', { token: barista })).status, 403);
+    assert.equal((await call('PUT', '/open-orders/bad key!', { token: waiter, body: { data: data(1), baseVersion: 0 } })).status, 400);
+    assert.equal((await call('PUT', '/open-orders/' + key, { token: waiter, body: { data: { cart: 'x' }, baseVersion: 0 } })).status, 400);
+    assert.equal((await call('PUT', '/open-orders/' + key, { token: waiter, body: { data: data(1), baseVersion: -1 } })).status, 400);
+    const created = await call('PUT', '/open-orders/' + key, { token: waiter, body: { data: data(1), baseVersion: 0 } });
+    assert.equal(created.status, 200); assert.equal(created.json.data.Version, 1);
+    // tạo lần 2 với baseVersion 0 -> xung đột, trả về bản hiện tại
+    const dupe = await call('PUT', '/open-orders/' + key, { token: cashier, body: { data: data(9), baseVersion: 0 } });
+    assert.equal(dupe.status, 409); assert.equal(dupe.json.current.Version, 1);
+    const upd = await call('PUT', '/open-orders/' + key, { token: cashier, body: { data: data(2), baseVersion: 1 } });
+    assert.equal(upd.status, 200); assert.equal(upd.json.data.Version, 2);
+    const stale = await call('PUT', '/open-orders/' + key, { token: waiter, body: { data: data(5), baseVersion: 1 } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.json.current.Data.cart[0].quantity, 2, 'phiên bản cũ không ghi đè bản mới');
+    const list = (await call('GET', '/open-orders', { token: waiter })).json.data;
+    const row = list.find(o => o.TableKey === key);
+    assert.equal(row.Version, 2); assert.equal(row.Data.cart[0].quantity, 2);
+    assert.equal((await call('DELETE', '/open-orders/' + key + '?baseVersion=1', { token: cashier })).status, 409);
+    assert.equal((await call('DELETE', '/open-orders/' + key, { token: cashier })).status, 400);
+    assert.equal((await call('DELETE', '/open-orders/' + key + '?baseVersion=2', { token: cashier })).status, 200);
+    assert.ok(!(await call('GET', '/open-orders', { token: waiter })).json.data.some(o => o.TableKey === key));
+    assert.equal((await call('DELETE', '/open-orders/' + key + '?baseVersion=2', { token: cashier })).status, 200, 'xóa bản đã mất = idempotent');
+});
+
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập
 test('rate limit đăng nhập sai', async () => {
     let last;

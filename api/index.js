@@ -70,6 +70,7 @@ function getDefaultScreenForRole(role) {
 }
 
 let mockToppings = [];
+let mockOpenOrders = [];
 let mockToppingSeq = 1000;
 let mockOrders = [];
 let mockTableSeq = 1000; // ID bàn mock nhỏ hơn ngưỡng timestamp của client (1e9)
@@ -793,6 +794,83 @@ app.post('/api/orders/void', requireAuth(...MANAGER_ROLES), async (req, res) => 
     if (!mo) return res.status(404).json({ error: 'Không tìm thấy hóa đơn!' });
     Object.assign(mo, { OrderStatus: 'Cancelled', CancelReason: reason || 'Quản lý duyệt hủy', CancelledBy: managerName });
     res.json({ success: true, message: `✓ Đã hủy hóa đơn ${code} theo ủy quyền của ${managerName}`, data: mo });
+});
+
+// =============================================================================
+// ĐƠN ĐANG MỞ THEO BÀN (waiter <-> POS). Mỗi bàn 1 bản ghi có Version; ghi kèm baseVersion để phát hiện xung đột (409).
+// =============================================================================
+const OPEN_ORDER_ROLES = ['Waiter', 'Cashier', ...MANAGER_ROLES];
+const TABLE_KEY_RE = /^[A-Za-z0-9_-]{1,20}$/;
+
+function validOpenOrderData(d) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
+    if (!Array.isArray(d.cart) || d.cart.length > 200) return false;
+    return JSON.stringify(d).length <= 200000;
+}
+const openOrderOut = (r) => ({ TableKey: r.TableKey, Data: r.Data, Version: r.Version, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy });
+
+app.get('/api/open-orders', requireAuth(...OPEN_ORDER_ROLES), async (req, res) => {
+    if (db.isConfigured()) {
+        try {
+            const r = await db.query('SELECT TableKey, Data, Version, UpdatedAt, UpdatedBy FROM OpenOrders WHERE StoreID = $1', [req.storeId]);
+            return res.json({ success: true, data: r.rows.map(openOrderOut), source: 'Neon DB' });
+        } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+    }
+    res.json({ success: true, data: mockOpenOrders.filter(o => o.StoreID === req.storeId).map(openOrderOut), source: 'Mock Data' });
+});
+
+app.put('/api/open-orders/:key', requireAuth(...OPEN_ORDER_ROLES), async (req, res) => {
+    const key = req.params.key;
+    if (!TABLE_KEY_RE.test(key)) return res.status(400).json({ success: false, error: 'Mã bàn không hợp lệ!' });
+    const { data } = req.body || {};
+    const baseVersion = Number((req.body || {}).baseVersion);
+    if (!validOpenOrderData(data)) return res.status(400).json({ success: false, error: 'Dữ liệu đơn không hợp lệ!' });
+    if (!Number.isInteger(baseVersion) || baseVersion < 0) return res.status(400).json({ success: false, error: 'baseVersion không hợp lệ!' });
+    const who = (req.auth.name || req.auth.username || '').slice(0, 100);
+    const conflict = (cur) => res.status(409).json({ success: false, conflict: true, error: 'Đơn đã được thiết bị khác thay đổi', current: cur ? openOrderOut(cur) : null });
+
+    if (db.isConfigured()) {
+        try {
+            let r;
+            if (baseVersion === 0) {
+                r = await db.query(`INSERT INTO OpenOrders (StoreID, TableKey, Data, UpdatedBy) VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (StoreID, TableKey) DO NOTHING RETURNING *`, [req.storeId, key, JSON.stringify(data), who]);
+            } else {
+                r = await db.query(`UPDATE OpenOrders SET Data = $1, Version = Version + 1, UpdatedAt = CURRENT_TIMESTAMP, UpdatedBy = $2
+                    WHERE StoreID = $3 AND TableKey = $4 AND Version = $5 RETURNING *`, [JSON.stringify(data), who, req.storeId, key, baseVersion]);
+            }
+            if (r.rows[0]) return res.json({ success: true, data: openOrderOut(r.rows[0]) });
+            const cur = await db.query('SELECT * FROM OpenOrders WHERE StoreID = $1 AND TableKey = $2', [req.storeId, key]);
+            return conflict(cur.rows[0]);
+        } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+    }
+    const cur = mockOpenOrders.find(o => o.StoreID === req.storeId && o.TableKey === key);
+    if (baseVersion === 0 ? !!cur : (!cur || cur.Version !== baseVersion)) return conflict(cur);
+    if (cur) Object.assign(cur, { Data: data, Version: cur.Version + 1, UpdatedAt: new Date().toISOString(), UpdatedBy: who });
+    else mockOpenOrders.push({ StoreID: req.storeId, TableKey: key, Data: data, Version: 1, UpdatedAt: new Date().toISOString(), UpdatedBy: who });
+    res.json({ success: true, data: openOrderOut(mockOpenOrders.find(o => o.StoreID === req.storeId && o.TableKey === key)) });
+});
+
+app.delete('/api/open-orders/:key', requireAuth(...OPEN_ORDER_ROLES), async (req, res) => {
+    const key = req.params.key;
+    if (!TABLE_KEY_RE.test(key)) return res.status(400).json({ success: false, error: 'Mã bàn không hợp lệ!' });
+    const baseVersion = Number(req.query.baseVersion);
+    if (!Number.isInteger(baseVersion) || baseVersion < 1) return res.status(400).json({ success: false, error: 'baseVersion không hợp lệ!' });
+    const conflict = (cur) => res.status(409).json({ success: false, conflict: true, error: 'Đơn đã được thiết bị khác thay đổi', current: openOrderOut(cur) });
+
+    if (db.isConfigured()) {
+        try {
+            const r = await db.query('DELETE FROM OpenOrders WHERE StoreID = $1 AND TableKey = $2 AND Version = $3 RETURNING TableKey', [req.storeId, key, baseVersion]);
+            if (r.rows[0]) return res.json({ success: true });
+            const cur = await db.query('SELECT * FROM OpenOrders WHERE StoreID = $1 AND TableKey = $2', [req.storeId, key]);
+            return cur.rows[0] ? conflict(cur.rows[0]) : res.json({ success: true }); // đã bị xóa từ trước
+        } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+    }
+    const cur = mockOpenOrders.find(o => o.StoreID === req.storeId && o.TableKey === key);
+    if (!cur) return res.json({ success: true });
+    if (cur.Version !== baseVersion) return conflict(cur);
+    mockOpenOrders = mockOpenOrders.filter(o => o !== cur);
+    res.json({ success: true });
 });
 
 // =============================================================================
