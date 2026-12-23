@@ -1551,7 +1551,15 @@
                                     total: inv.totalAmount, items: inv.items
                                 })
                             });
-                            if (res.ok) { inv.synced = true; done = true; }
+                            if (res.ok) {
+                                inv.synced = true; done = true;
+                                try {
+                                    const body = await res.json();
+                                    const pc = body && body.data && body.data.PriceCheck;
+                                    if (pc) { inv.priceCheck = pc; inv.priceCheckNote = body.data.PriceCheckNote || ''; }
+                                    if (pc === 'Mismatch') showToast('⚠️ Hóa đơn ' + inv.code + ' có giá lệch so với thực đơn trên máy chủ - đã ghi nhận để quản lý đối soát.', 'warning');
+                                } catch (e) {}
+                            }
                             else if (res.status === 400 || res.status === 403) { inv.syncError = true; done = true; showToast('⚠️ Máy chủ từ chối hóa đơn ' + inv.code, 'warning'); }
                             // 401/5xx/lỗi mạng: giữ lại trong hàng đợi, thử lại sau
                         } catch (e) { break; }

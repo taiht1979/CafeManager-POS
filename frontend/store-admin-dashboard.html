@@ -2136,6 +2136,7 @@
                             }">
                                 ${isVoided ? 'ĐÃ HỦY' : 'THÀNH CÔNG'}
                             </span>
+                            ${inv.priceCheck === 'Mismatch' ? `<span title="${String(inv.priceCheckNote || 'Giá không khớp thực đơn').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" class="ml-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 cursor-help">⚠ LỆCH GIÁ</span>` : ''}
                         </td>
                         <td class="py-3 px-5 text-right space-x-1.5">
                             <button onclick="openInvoiceActionModal('${inv.code}')" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 font-bold text-[11px] transition-all">
@@ -2610,6 +2611,7 @@
                             if (local) {
                                 if (cancelled && local.status !== 'voided') { local.status = 'voided'; local.voidReason = o.CancelReason || ''; }
                                 local.synced = true;
+                                local.priceCheck = o.PriceCheck; local.priceCheckNote = o.PriceCheckNote || '';
                                 return;
                             }
                             const note = String(o.CashierNote || '');
@@ -2625,7 +2627,8 @@
                                 cashier: (note.split('Thu ngân: ')[1] || 'Thu ngân'),
                                 status: cancelled ? 'voided' : undefined,
                                 voidReason: cancelled ? (o.CancelReason || '') : undefined,
-                                synced: true
+                                synced: true,
+                                priceCheck: o.PriceCheck, priceCheckNote: o.PriceCheckNote || ''
                             });
                             added++;
                         });

@@ -190,3 +190,4 @@ Sau khi deploy thành công, bạn có thể truy cập các đường dẫn sau
 - Chạy kiểm thử: `npm test`.
 - Hóa đơn POS được ghi vào bảng `Orders`/`OrderDetails` qua `POST /api/orders`. Cần chạy lại `backend/migration_update_db.sql` để cột `OrderDetails.ItemID` cho phép NULL (món không có trong DB vẫn lưu theo tên).
 - Phiếu pha chế (đơn waiter -> màn hình Barista) lưu ở bảng `KitchenTickets` (tạo bởi `backend/migration_update_db.sql`). Barista tự cập nhật mỗi 5 giây.
+- Đối chiếu giá hóa đơn POS với thực đơn trên máy chủ (`api/pricing.js`): kết quả lưu ở `Orders.PriceCheck` (`Verified`/`Unverified`/`Mismatch`) và `PriceCheckNote`. Mặc định chỉ gắn cờ (trang quản lý hiện nhãn LỆCH GIÁ); đặt `STRICT_PRICE_CHECK=1` để từ chối hóa đơn lệch giá (HTTP 422). Cần chạy lại `backend/migration_update_db.sql`. Lưu ý: nếu đổi giá món trên máy chủ mà POS chưa kéo thực đơn mới, hóa đơn hợp lệ cũng bị gắn cờ, nên chỉ bật chế độ nghiêm ngặt khi thực đơn đã đồng bộ ổn định.

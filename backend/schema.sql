@@ -244,6 +244,8 @@ CREATE TABLE IF NOT EXISTS Orders (
     CashierNote TEXT,
     CancelReason TEXT,
     CancelledBy VARCHAR(100),
+    PriceCheck VARCHAR(12) DEFAULT 'Unverified' CHECK (PriceCheck IN ('Verified', 'Unverified', 'Mismatch')),
+    PriceCheckNote TEXT,
     CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     ClosedAt TIMESTAMP WITH TIME ZONE,
@@ -276,6 +278,7 @@ CREATE TABLE IF NOT EXISTS OrderDetails (
     ToppingsJSON JSONB DEFAULT '[]'::jsonb,
     ToppingTotalPrice NUMERIC(12, 2) DEFAULT 0,
     TotalLineAmount NUMERIC(12, 2) NOT NULL,
+    ExpectedUnitPrice NUMERIC(12, 2) NULL,         -- Đơn giá dự kiến theo thực đơn lúc đối chiếu (NULL = không đối chiếu được)
     
     -- TRẠNG THÁI PHA CHẾ MÀN HÌNH BARISTA (KDS)
     BaristaStatus VARCHAR(20) DEFAULT 'Pending' CHECK (

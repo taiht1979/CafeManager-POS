@@ -37,6 +37,15 @@ const dbOrders = (p) => p.evaluate(async () => (await (await fetch('/api/orders?
   ok('hàng đợi đã rỗng', await pos.evaluate(() => JSON.parse(localStorage.getItem('pos_invoices_unsynced')).length === 0));
   const o2 = orders.find(o => o.OrderCode === code2);
   ok('bàn 3 giảm giá hội viên: tổng khớp hóa đơn cục bộ', o2 && Number(o2.TotalAmount) === await pos.evaluate(c => JSON.parse(localStorage.getItem('pos_invoices_history')).find(i => i.code === c).totalAmount, code2), o2 && o2.TotalAmount);
+  ok('đối chiếu giá: bàn 1 khớp thực đơn -> Verified', o1.PriceCheck === 'Verified', o1.PriceCheck + ' ' + (o1.PriceCheckNote || ''));
+  ok('đối chiếu giá: bàn 3 có món ngoài thực đơn DB -> Unverified (không báo lỗi)', o2.PriceCheck === 'Unverified', o2.PriceCheck);
+  // Sửa giá món ngay trên máy POS (giả lập gian lận) rồi thanh toán bàn 6
+  await pos.evaluate(() => { const o = JSON.parse(localStorage.getItem('pos_table_orders')); o['6'].cart[0].unitPrice = 20000; localStorage.setItem('pos_table_orders', JSON.stringify(o)); tableOrders = o; selectTable('6'); selectPayTab('cash'); executeCheckoutAndPrint(); });
+  await pos.waitForTimeout(2000);
+  const code3 = await pos.evaluate(() => JSON.parse(localStorage.getItem('pos_invoices_history'))[0].code);
+  const o3 = (await dbOrders(pos)).find(o => o.OrderCode === code3);
+  ok('giá bị sửa trên POS -> server gắn Mismatch kèm ghi chú, vẫn lưu số tiền thực thu', o3 && o3.PriceCheck === 'Mismatch' && /35\.000/.test(o3.PriceCheckNote) && Number(o3.Items[0].UnitPrice) === 20000 && Number(o3.Items[0].ExpectedUnitPrice) === 35000, o3 && o3.PriceCheckNote);
+  ok('POS nhận cờ lệch giá & hiện cảnh báo', await pos.evaluate(c => JSON.parse(localStorage.getItem('pos_invoices_history')).find(i => i.code === c).priceCheck === 'Mismatch', code3) && /lệch/.test(await pos.evaluate(() => document.getElementById('toast-msg') ? document.getElementById('toast-msg').textContent : '')));
   ok('POS không lỗi JS', posErrs.length === 0, posErrs.join(';'));
 
   // 3. Máy quản lý (trình duyệt trắng) kéo từ DB
@@ -44,8 +53,13 @@ const dbOrders = (p) => p.evaluate(async () => (await (await fetch('/api/orders?
   await adm.evaluate(() => fetchLatestFromNeon()); await adm.waitForTimeout(3000);
   const hist = await adm.evaluate(() => JSON.parse(localStorage.getItem('pos_invoices_history') || '[]'));
   const h1 = hist.find(i => i.code === code1);
-  ok('máy quản lý thấy cả 2 hóa đơn từ máy POS', !!h1 && hist.some(i => i.code === code2), hist.map(i => i.code).join(','));
+  ok('máy quản lý thấy các hóa đơn từ máy POS', !!h1 && hist.some(i => i.code === code2) && hist.some(i => i.code === code3), hist.map(i => i.code).join(','));
   ok('hóa đơn kéo về đủ món, tổng, hình thức', h1 && h1.items.length === 2 && h1.totalAmount === 118800 && h1.payMethod === 'Tiền mặt', h1 && JSON.stringify([h1.total, h1.tableName]));
+
+  const badge = await adm.evaluate(c => { refreshInvoicesList(); const row = [...document.querySelectorAll('#store-invoices-body tr')].find(r => r.textContent.includes(c)); return row ? row.textContent.includes('LỆCH GIÁ') : null; }, code3);
+  ok('trang quản lý hiện nhãn "LỆCH GIÁ" ở hóa đơn bị sửa giá', badge === true, badge);
+  const okBadge = await adm.evaluate(c => { const row = [...document.querySelectorAll('#store-invoices-body tr')].find(r => r.textContent.includes(c)); return row ? row.textContent.includes('LỆCH GIÁ') : null; }, code1);
+  ok('hóa đơn đúng giá không có nhãn', okBadge === false, okBadge);
 
   // 4. Hủy hóa đơn trên máy quản lý -> DB
   await adm.evaluate(c => { activeInvoiceCode = c; document.getElementById('modal-inv-reason').value = 'Khách đổi ý'; confirmVoidInvoiceAdmin(); }, code1);

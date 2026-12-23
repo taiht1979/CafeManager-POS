@@ -9,6 +9,7 @@ const express = require('express');
 const cors = require('cors');
 const db = require('./db');
 const auth = require('./auth');
+const pricing = require('./pricing');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -563,7 +564,19 @@ function parseInvoicePayload(body) {
         const note = String(it.note || '').slice(0, 500);
         const sizeMatch = /Size\s*([SML])\b/i.exec(note);
         const itemId = Number.isInteger(Number(it.id)) && Number(it.id) > 0 && Number(it.id) < 1000000000 ? Number(it.id) : null;
-        items.push({ itemId, name, unitPrice, quantity, lineTotal, note, size: sizeMatch ? sizeMatch[1].toUpperCase() : 'M' });
+        const explicitSize = String(it.size || '').toUpperCase();
+        let toppings;
+        if (Array.isArray(it.toppings)) {
+            toppings = [];
+            for (const t of it.toppings.slice(0, 20)) {
+                const price = money(t && t.price);
+                const tname = String((t && t.name) || '').trim().slice(0, 80);
+                if (!tname || price === null) return { error: 'Có topping trong hóa đơn không hợp lệ!' };
+                toppings.push({ name: tname, price });
+            }
+        }
+        items.push({ itemId, name, unitPrice, quantity, lineTotal, note, toppings,
+            size: ['S', 'M', 'L'].includes(explicitSize) ? explicitSize : (sizeMatch ? sizeMatch[1].toUpperCase() : 'M') });
     }
     const subtotal = money(b.subtotal), discount = money(b.discount || 0), tax = money(b.tax || 0), total = money(b.total);
     if (subtotal === null || discount === null || tax === null || total === null) return { error: 'Số tiền hóa đơn không hợp lệ!' };
@@ -575,6 +588,23 @@ function parseInvoicePayload(body) {
     return { value: { code, items, subtotal, discount, tax, total, payMethod, isTakeAway, tableId, tableName } };
 }
 
+// Thực đơn + topping của quán để đối chiếu giá (q = hàm truy vấn DB, hoặc null khi chạy mock)
+async function loadPriceCatalog(q, storeId) {
+    if (q) {
+        const m = await q('SELECT ItemID, ItemName, BasePrice FROM MenuItems WHERE StoreID = $1', [storeId]);
+        const t = await q('SELECT ToppingName, Price FROM Toppings WHERE StoreID = $1', [storeId]);
+        return {
+            menu: m.rows.map(r => ({ id: r.ItemID, name: r.ItemName, price: Number(r.BasePrice) })),
+            toppings: new Map(t.rows.map(r => [pricing.norm(r.ToppingName), Number(r.Price)]))
+        };
+    }
+    return {
+        menu: mockMenu.filter(x => x.StoreID === storeId).map(x => ({ id: x.ItemID, name: x.ItemName, price: Number(x.BasePrice) })),
+        toppings: new Map()
+    };
+}
+const STRICT_PRICE_CHECK = () => process.env.STRICT_PRICE_CHECK === '1';
+
 app.get('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, res) => {
     const storeId = req.storeId;
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
@@ -585,7 +615,7 @@ app.get('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, res
             const orders = result.rows;
             if (withDetails && orders.length) {
                 const det = await db.query(
-                    'SELECT OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, CustomerNote, TotalLineAmount FROM OrderDetails WHERE StoreID = $1 AND OrderID = ANY($2) ORDER BY OrderDetailID',
+                    'SELECT OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, CustomerNote, TotalLineAmount, ExpectedUnitPrice FROM OrderDetails WHERE StoreID = $1 AND OrderID = ANY($2) ORDER BY OrderDetailID',
                     [storeId, orders.map(o => o.OrderID)]);
                 const byOrder = {};
                 det.rows.forEach(d => { (byOrder[d.OrderID] = byOrder[d.OrderID] || []).push(d); });
@@ -628,22 +658,24 @@ app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, re
                     return { order: existing.rows[0], duplicate: true };
                 }
                 const order = created.rows[0];
-                const ids = inv.items.map(i => i.itemId).filter(Boolean);
-                const known = new Set();
-                if (ids.length) {
-                    const r = await q('SELECT ItemID FROM MenuItems WHERE StoreID = $1 AND ItemID = ANY($2)', [storeId, ids]);
-                    r.rows.forEach(x => known.add(x.ItemID));
+                const check = pricing.verifyInvoice(inv, await loadPriceCatalog(q, storeId));
+                if (STRICT_PRICE_CHECK() && check.check === 'Mismatch') {
+                    const err = new Error(check.notes); err.priceMismatch = true; throw err; // rollback transaction
                 }
+                inv.items.forEach((it, i) => { it.expected = check.items[i]; });
+                await q('UPDATE Orders SET PriceCheck = $1, PriceCheckNote = $2, Subtotal = $3 WHERE OrderID = $4', [check.check, check.notes || null, check.subtotal, order.OrderID]);
                 for (const it of inv.items) {
                     await q(`
-                        INSERT INTO OrderDetails (StoreID, OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, TotalLineAmount, BaristaStatus, CustomerNote)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Served', $9)`,
-                        [storeId, order.OrderID, known.has(it.itemId) ? it.itemId : null, it.name, it.unitPrice, it.quantity, it.size, it.lineTotal, it.note]);
+                        INSERT INTO OrderDetails (StoreID, OrderID, ItemID, ItemNameSnapshot, UnitPrice, Quantity, Size, TotalLineAmount, ExpectedUnitPrice, BaristaStatus, CustomerNote)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'Served', $10)`,
+                        [storeId, order.OrderID, it.expected.menuItemId, it.name, it.unitPrice, it.quantity, it.size, it.unitPrice * it.quantity, it.expected.expectedUnitPrice, it.note]);
                 }
+                order.PriceCheck = check.check; order.PriceCheckNote = check.notes || null; order.Subtotal = check.subtotal;
                 return { order, duplicate: false };
             });
             return res.json({ success: true, duplicate: out.duplicate, message: out.duplicate ? 'Hóa đơn đã tồn tại' : 'Đã lưu hóa đơn', data: out.order });
         } catch (e) {
+            if (e.priceMismatch) return res.status(422).json({ success: false, error: 'Giá hóa đơn không khớp thực đơn: ' + e.message });
             console.error('Lỗi lưu hóa đơn:', e.message);
             return res.status(500).json({ success: false, error: 'Không lưu được hóa đơn: ' + e.message });
         }
@@ -651,11 +683,16 @@ app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, re
 
     const dup = mockOrders.find(o => o.StoreID === storeId && o.OrderCode === inv.code);
     if (dup) return res.json({ success: true, duplicate: true, message: 'Hóa đơn đã tồn tại', data: dup });
+    const check = pricing.verifyInvoice(inv, await loadPriceCatalog(null, storeId));
+    if (STRICT_PRICE_CHECK() && check.check === 'Mismatch') {
+        return res.status(422).json({ success: false, error: 'Giá hóa đơn không khớp thực đơn: ' + check.notes });
+    }
     const order = {
         OrderID: mockOrders.length + 1, StoreID: storeId, OrderCode: inv.code, OrderStatus: 'Completed', PaymentStatus: 'Paid',
-        PaymentMethod: inv.payMethod, OrderType: inv.isTakeAway ? 'TakeAway' : 'DineIn', Subtotal: inv.subtotal, DiscountAmount: inv.discount,
+        PriceCheck: check.check, PriceCheckNote: check.notes || null,
+        PaymentMethod: inv.payMethod, OrderType: inv.isTakeAway ? 'TakeAway' : 'DineIn', Subtotal: check.subtotal, DiscountAmount: inv.discount,
         TaxAmount: inv.tax, TotalAmount: inv.total, CashierNote: note, CreatedAt: new Date().toISOString(),
-        Items: inv.items.map(i => ({ ItemID: i.itemId, ItemNameSnapshot: i.name, UnitPrice: i.unitPrice, Quantity: i.quantity, Size: i.size, CustomerNote: i.note, TotalLineAmount: i.lineTotal }))
+        Items: inv.items.map((i, idx) => ({ ItemID: check.items[idx].menuItemId, ItemNameSnapshot: i.name, UnitPrice: i.unitPrice, Quantity: i.quantity, Size: i.size, CustomerNote: i.note, TotalLineAmount: i.unitPrice * i.quantity, ExpectedUnitPrice: check.items[idx].expectedUnitPrice }))
     };
     mockOrders.unshift(order);
     res.json({ success: true, duplicate: false, message: 'Đã lưu hóa đơn (Mock)', data: order });

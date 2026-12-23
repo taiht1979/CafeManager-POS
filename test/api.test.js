@@ -121,9 +121,9 @@ test('hóa đơn POS: lưu, idempotent, chi tiết, hủy, kiểm tra dữ liệ
     const code = 'INV-T' + Date.now();
     const payload = {
         code, tableId: '1', tableName: 'Bàn 01', payMethod: 'Tiền mặt', cashier: 'Thu ngân',
-        subtotal: 110000, discount: 0, tax: 8800, total: 118800,
+        subtotal: 126000, discount: 0, tax: 10080, total: 136080,
         items: [
-            { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, note: 'Size L • 100% Đá', itemTotal: 70000 },
+            { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 43000, quantity: 2, note: 'Size L • 100% Đá', itemTotal: 43000 },
             { id: 1700000000001, name: 'Món không có trong DB', unitPrice: 40000, quantity: 1, note: '', itemTotal: 40000 }
         ]
     };
@@ -148,7 +148,9 @@ test('hóa đơn POS: lưu, idempotent, chi tiết, hủy, kiểm tra dữ liệ
     assert.equal(mine.length, 1, 'gửi lại cùng mã không được tạo trùng');
     assert.equal(mine[0].PaymentMethod, 'Cash');
     assert.equal(mine[0].OrderStatus, 'Completed');
-    assert.equal(Number(mine[0].TotalAmount), 118800);
+    assert.equal(Number(mine[0].TotalAmount), 136080);
+    assert.equal(mine[0].PriceCheck, 'Unverified'); // có món không có trong thực đơn nên không đối chiếu hết được
+    assert.equal(Number(mine[0].Items[0].TotalLineAmount), 86000, 'thành tiền dòng = đơn giá x số lượng do server tính');
     assert.equal(mine[0].Items.length, 2);
     assert.equal(mine[0].Items[0].Size, 'L');
     assert.equal((await call('POST', '/orders/void', { token: cashier, body: { code } })).status, 403);
@@ -183,6 +185,47 @@ test('phiếu barista: waiter bắn đơn, barista đổi trạng thái, idempot
     assert.equal((await call('PATCH', '/barista/tickets/' + code, { token: barista, body: { status: 'archived' } })).status, 200);
     list = (await call('GET', '/barista/tickets', { token: barista })).json.data.filter(t => t.TicketCode === code);
     assert.equal(list.length, 0, 'phiếu đã lưu trữ không còn trong danh sách đang hoạt động');
+});
+
+test('đối chiếu giá: khớp, sai giá, sai phép tính, chế độ nghiêm ngặt', async () => {
+    const cashier = await login('cashier', 'Cashier@1234!');
+    const manager = await login('manager', 'Manager@2026!');
+    const base = (extra = {}) => ({
+        code: 'INV-P' + Math.random().toString(36).slice(2, 9), tableId: '2', tableName: 'Bàn 02', payMethod: 'Tiền mặt',
+        subtotal: 35000, discount: 0, tax: 0, total: 35000,
+        items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 1, size: 'M', note: 'Size M' }], ...extra
+    });
+    const get = async (code) => (await call('GET', '/orders?details=1', { token: manager })).json.data.find(o => o.OrderCode === code);
+
+    const ok = base();
+    assert.equal((await call('POST', '/orders', { token: cashier, body: ok })).status, 200);
+    const okRow = await get(ok.code);
+    assert.equal(okRow.PriceCheck, 'Verified');
+    assert.equal(Number(okRow.Items[0].ExpectedUnitPrice), 35000);
+
+    const cheap = base({ subtotal: 20000, total: 20000, items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 20000, quantity: 1, size: 'M', note: 'Size M' }] });
+    assert.equal((await call('POST', '/orders', { token: cashier, body: cheap })).status, 200, 'mặc định chỉ gắn cờ, không từ chối');
+    const cheapRow = await get(cheap.code);
+    assert.equal(cheapRow.PriceCheck, 'Mismatch');
+    assert.match(cheapRow.PriceCheckNote, /35\.000/);
+    assert.equal(Number(cheapRow.Items[0].ExpectedUnitPrice), 35000);
+    assert.equal(Number(cheapRow.Items[0].UnitPrice), 20000, 'lưu đúng số tiền thực thu');
+
+    const badMath = base({ total: 10000 });
+    assert.equal((await call('POST', '/orders', { token: cashier, body: badMath })).status, 200);
+    assert.equal((await get(badMath.code)).PriceCheck, 'Mismatch');
+
+    const sizeL = base({ subtotal: 43000, total: 43000, items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 43000, quantity: 1, size: 'L', note: 'Size L' }] });
+    await call('POST', '/orders', { token: cashier, body: sizeL });
+    assert.equal((await get(sizeL.code)).PriceCheck, 'Verified', 'size L = +8.000');
+
+    process.env.STRICT_PRICE_CHECK = '1';
+    try {
+        const strict = base({ subtotal: 1, total: 1, items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 1, quantity: 1, size: 'M', note: 'Size M' }] });
+        assert.equal((await call('POST', '/orders', { token: cashier, body: strict })).status, 422);
+        assert.equal(await get(strict.code), undefined, 'bị từ chối thì không được lưu');
+        assert.equal((await call('POST', '/orders', { token: cashier, body: base() })).status, 200, 'hóa đơn đúng giá vẫn qua');
+    } finally { delete process.env.STRICT_PRICE_CHECK; }
 });
 
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập

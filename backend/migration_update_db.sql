@@ -112,3 +112,10 @@ CREATE TABLE IF NOT EXISTS KitchenTickets (
     CONSTRAINT UQ_KitchenTickets_Store_Code UNIQUE (StoreID, TicketCode)
 );
 CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);
+
+-- Đối chiếu giá hóa đơn POS với thực đơn máy chủ
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS PriceCheck VARCHAR(12) DEFAULT 'Unverified';
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS PriceCheckNote TEXT;
+ALTER TABLE Orders DROP CONSTRAINT IF EXISTS orders_pricecheck_check;
+ALTER TABLE Orders ADD CONSTRAINT orders_pricecheck_check CHECK (PriceCheck IN ('Verified', 'Unverified', 'Mismatch'));
+ALTER TABLE OrderDetails ADD COLUMN IF NOT EXISTS ExpectedUnitPrice NUMERIC(12, 2);

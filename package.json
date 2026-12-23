@@ -7,7 +7,7 @@
     "start": "node api/index.js",
     "dev": "node --watch api/index.js",
     "test:db": "node -e \"require('./api/db.js').testConnection()\"",
-    "test": "node --test test/api.test.js"
+    "test": "node --test test/api.test.js test/pricing.test.js"
   },
   "dependencies": {
     "express": "^4.19.2",
