@@ -180,3 +180,19 @@ Sau khi deploy thành công, bạn có thể truy cập các đường dẫn sau
 ---
 
 > 🎉 **Chúc mừng bạn!** Hệ thống CafeManager POS hiện đã sẵn sàng 100% trên nền tảng đám mây Vercel và Neon PostgreSQL để đưa vào ứng dụng thực tiễn!
+
+
+## Biến môi trường bảo mật (bắt buộc)
+
+- `JWT_SECRET`: chuỗi ngẫu nhiên dài, dùng ký token đăng nhập. Thiếu biến này API trên Vercel sẽ từ chối đăng nhập. Tạo nhanh: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`.
+- `ALLOWED_ORIGINS` (tùy chọn): danh sách origin được gọi API từ trình duyệt, phân tách bằng dấu phẩy.
+- Sau khi nâng cấp, chạy lại `backend/migration_update_db.sql` trên Neon (thêm cột hủy hóa đơn và đồng bộ sequence). Mật khẩu cũ dạng plaintext sẽ tự được băm khi nhân viên đăng nhập lần kế tiếp.
+- Chạy kiểm thử: `npm test`.
+- Hóa đơn POS được ghi vào bảng `Orders`/`OrderDetails` qua `POST /api/orders`. Cần chạy lại `backend/migration_update_db.sql` để cột `OrderDetails.ItemID` cho phép NULL (món không có trong DB vẫn lưu theo tên).
+- Phiếu pha chế (đơn waiter -> màn hình Barista) lưu ở bảng `KitchenTickets` (tạo bởi `backend/migration_update_db.sql`). Barista tự cập nhật mỗi 5 giây.
+- Đối chiếu giá hóa đơn POS với thực đơn trên máy chủ (`api/pricing.js`): kết quả lưu ở `Orders.PriceCheck` (`Verified`/`Unverified`/`Mismatch`) và `PriceCheckNote`. Mặc định chỉ gắn cờ (trang quản lý hiện nhãn LỆCH GIÁ); đặt `STRICT_PRICE_CHECK=1` để từ chối hóa đơn lệch giá (HTTP 422). Cần chạy lại `backend/migration_update_db.sql`. Lưu ý: nếu đổi giá món trên máy chủ mà POS chưa kéo thực đơn mới, hóa đơn hợp lệ cũng bị gắn cờ, nên chỉ bật chế độ nghiêm ngặt khi thực đơn đã đồng bộ ổn định.
+- Topping đồng bộ qua `/api/toppings` (bảng `Toppings` đã có sẵn trong schema). Lần bấm "Đồng bộ từ Neon" đầu tiên: nếu DB chưa có topping nào thì topping trên máy quản lý được đẩy lên; nếu DB đã có (ví dụ 5 topping mẫu trong `schema.sql`) thì danh sách của DB thay thế danh sách trên máy. Màn hình Order và POS tự kéo thực đơn + topping từ DB mỗi 60 giây (`frontend/js/catalog.js`).
+- Đơn đang mở theo bàn đồng bộ giữa waiter và POS qua `/api/open-orders` (bảng `OpenOrders`, mỗi bàn một bản ghi có `Version`; cần chạy lại `backend/migration_update_db.sql`). Logic nằm ở `frontend/js/openorders.js`: mọi lần ghi `pos_table_orders` được đẩy lên máy chủ, cứ 4 giây kéo bản mới về. Hai máy sửa cùng một bàn cùng lúc thì bản đến máy chủ trước thắng, máy kia nhận thông báo và mất thay đổi chưa lưu của bàn đó (không tự trộn giỏ hàng). Đăng nhập thật thì POS không còn nạp đơn mẫu; chế độ demo offline (mở file trực tiếp) vẫn giữ đơn mẫu.
+- Cập nhật cho đơn đang mở: khi hai máy sửa cùng một bàn, giỏ hàng được TRỘN ba chiều theo từng dòng món (số lượng = bản máy chủ + thay đổi của máy này so với bản gốc) thay vì để máy chủ thắng. Bàn bị thanh toán ở máy khác trong lúc máy này thêm món thì chỉ giữ phần món mới. Món được coi là cùng dòng khi trùng mã món, tên, size, ghi chú, topping và đơn giá.
+- Danh sách bàn trên POS và Order lấy từ máy chủ (mỗi 60 giây). **Cập nhật phiên bản này khi quán không còn bàn nào đang mở**: đơn cũ khóa theo mã bàn của từng máy, mã này có thể trỏ sang bàn khác trong DB. Trước khi dùng, tạo đủ bàn trên trang quản lý (`schema.sql` chỉ có 3 bàn mẫu cho quán 1).
+- E2E chạy song song được: đặt `E2E_PORT` cho `test/e2e/server.js` và `E2E_BASE` cho kịch bản, mỗi bộ một database riêng.

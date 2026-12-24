@@ -242,6 +242,10 @@ CREATE TABLE IF NOT EXISTS Orders (
     IsSplitBill BOOLEAN DEFAULT FALSE,
     
     CashierNote TEXT,
+    CancelReason TEXT,
+    CancelledBy VARCHAR(100),
+    PriceCheck VARCHAR(12) DEFAULT 'Unverified' CHECK (PriceCheck IN ('Verified', 'Unverified', 'Mismatch')),
+    PriceCheckNote TEXT,
     CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     ClosedAt TIMESTAMP WITH TIME ZONE,
@@ -261,7 +265,7 @@ CREATE TABLE IF NOT EXISTS OrderDetails (
     OrderDetailID SERIAL PRIMARY KEY,
     StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
     OrderID INT NOT NULL REFERENCES Orders(OrderID) ON DELETE CASCADE,
-    ItemID INT NOT NULL REFERENCES MenuItems(ItemID) ON DELETE RESTRICT,
+    ItemID INT NULL REFERENCES MenuItems(ItemID) ON DELETE SET NULL,   -- NULL nếu món đã xóa/không có trong DB; tên món vẫn lưu ở ItemNameSnapshot
     
     ItemNameSnapshot VARCHAR(150) NOT NULL,       -- Bảo lưu tên món tại thời điểm bán
     UnitPrice NUMERIC(12, 2) NOT NULL CHECK (UnitPrice >= 0),
@@ -274,6 +278,7 @@ CREATE TABLE IF NOT EXISTS OrderDetails (
     ToppingsJSON JSONB DEFAULT '[]'::jsonb,
     ToppingTotalPrice NUMERIC(12, 2) DEFAULT 0,
     TotalLineAmount NUMERIC(12, 2) NOT NULL,
+    ExpectedUnitPrice NUMERIC(12, 2) NULL,         -- Đơn giá dự kiến theo thực đơn lúc đối chiếu (NULL = không đối chiếu được)
     
     -- TRẠNG THÁI PHA CHẾ MÀN HÌNH BARISTA (KDS)
     BaristaStatus VARCHAR(20) DEFAULT 'Pending' CHECK (
@@ -285,6 +290,38 @@ CREATE TABLE IF NOT EXISTS OrderDetails (
 
 CREATE INDEX idx_OrderDetails_Store_Barista ON OrderDetails(StoreID, BaristaStatus);
 CREATE INDEX idx_OrderDetails_Order ON OrderDetails(OrderID);
+
+-- =============================================================================
+-- 10. PHIẾU PHA CHẾ (KitchenTickets) - Đơn waiter bắn sang màn hình Barista (KDS)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS KitchenTickets (
+    TicketID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TicketCode VARCHAR(30) NOT NULL,
+    TableRef VARCHAR(20),
+    TableName VARCHAR(80),
+    WaiterName VARCHAR(100),
+    Status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (Status IN ('pending', 'brewing', 'ready', 'archived')),
+    Items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT UQ_KitchenTickets_Store_Code UNIQUE (StoreID, TicketCode)
+);
+CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);
+
+-- =============================================================================
+-- 11. ĐƠN ĐANG MỞ THEO BÀN (OpenOrders) - Đồng bộ giỏ hàng bàn giữa waiter và POS
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS OpenOrders (
+    OpenOrderID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TableKey VARCHAR(20) NOT NULL,                 -- ID bàn (hoặc 'takeaway')
+    Data JSONB NOT NULL,                           -- Giỏ hàng + khách + trạng thái đang mở của bàn
+    Version INT NOT NULL DEFAULT 1,                -- Tăng mỗi lần ghi, dùng để phát hiện xung đột giữa các thiết bị
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedBy VARCHAR(100),
+    CONSTRAINT UQ_OpenOrders_Store_Table UNIQUE (StoreID, TableKey)
+);
 
 -- =============================================================================
 -- 9. RÀNG BUỘC KIỂM TRA HẠN MỨC GÓI SAAS (Trigger Quota Enforcement)
@@ -419,3 +456,12 @@ INSERT INTO Toppings (ToppingID, StoreID, ToppingName, Price, IsAvailable) VALUE
 INSERT INTO Customers (CustomerID, StoreID, FullName, Phone, MembershipTier, LoyaltyPoints, TotalSpent) VALUES
 (1, 1, 'Nguyễn Văn An', '0901234567', 'Gold', 450, 4500000),
 (2, 2, 'Vũ Hoàng Yến',  '0901234567', 'Diamond', 1200, 15000000);
+
+-- Đồng bộ lại SEQUENCE sau khi seed dữ liệu với ID cố định (nếu không, INSERT mới sẽ trùng khóa chính)
+SELECT setval(pg_get_serial_sequence('Plans', 'planid'), COALESCE((SELECT MAX(PlanID) FROM Plans), 1));
+SELECT setval(pg_get_serial_sequence('Stores', 'storeid'), COALESCE((SELECT MAX(StoreID) FROM Stores), 1));
+SELECT setval(pg_get_serial_sequence('StaffUsers', 'userid'), COALESCE((SELECT MAX(UserID) FROM StaffUsers), 1));
+SELECT setval(pg_get_serial_sequence('Tables', 'tableid'), COALESCE((SELECT MAX(TableID) FROM Tables), 1));
+SELECT setval(pg_get_serial_sequence('MenuItems', 'itemid'), COALESCE((SELECT MAX(ItemID) FROM MenuItems), 1));
+SELECT setval(pg_get_serial_sequence('Toppings', 'toppingid'), COALESCE((SELECT MAX(ToppingID) FROM Toppings), 1));
+SELECT setval(pg_get_serial_sequence('Customers', 'customerid'), COALESCE((SELECT MAX(CustomerID) FROM Customers), 1));

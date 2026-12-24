@@ -78,3 +78,56 @@ ALTER TABLE StaffUsers DISABLE ROW LEVEL SECURITY;
 ALTER TABLE Toppings DISABLE ROW LEVEL SECURITY;
 
 SELECT '✓ NÂNG CẤP CƠ SỞ DỮ LIỆU THÀNH CÔNG!' AS KetQua;
+
+-- Đồng bộ lại SEQUENCE sau khi seed dữ liệu với ID cố định (nếu không, INSERT mới sẽ trùng khóa chính)
+SELECT setval(pg_get_serial_sequence('Plans', 'planid'), COALESCE((SELECT MAX(PlanID) FROM Plans), 1));
+SELECT setval(pg_get_serial_sequence('Stores', 'storeid'), COALESCE((SELECT MAX(StoreID) FROM Stores), 1));
+SELECT setval(pg_get_serial_sequence('StaffUsers', 'userid'), COALESCE((SELECT MAX(UserID) FROM StaffUsers), 1));
+SELECT setval(pg_get_serial_sequence('Tables', 'tableid'), COALESCE((SELECT MAX(TableID) FROM Tables), 1));
+SELECT setval(pg_get_serial_sequence('MenuItems', 'itemid'), COALESCE((SELECT MAX(ItemID) FROM MenuItems), 1));
+SELECT setval(pg_get_serial_sequence('Toppings', 'toppingid'), COALESCE((SELECT MAX(ToppingID) FROM Toppings), 1));
+SELECT setval(pg_get_serial_sequence('Customers', 'customerid'), COALESCE((SELECT MAX(CustomerID) FROM Customers), 1));
+
+-- Cột phục vụ API hủy hóa đơn (/api/orders/void)
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS CancelReason TEXT;
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS CancelledBy VARCHAR(100);
+
+-- Cho phép lưu hóa đơn POS có món không còn trong thực đơn DB (giữ tên món ở ItemNameSnapshot)
+ALTER TABLE OrderDetails ALTER COLUMN ItemID DROP NOT NULL;
+ALTER TABLE OrderDetails DROP CONSTRAINT IF EXISTS orderdetails_itemid_fkey;
+ALTER TABLE OrderDetails ADD CONSTRAINT orderdetails_itemid_fkey FOREIGN KEY (ItemID) REFERENCES MenuItems(ItemID) ON DELETE SET NULL;
+
+-- Phiếu pha chế cho màn hình Barista (KDS)
+CREATE TABLE IF NOT EXISTS KitchenTickets (
+    TicketID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TicketCode VARCHAR(30) NOT NULL,
+    TableRef VARCHAR(20),
+    TableName VARCHAR(80),
+    WaiterName VARCHAR(100),
+    Status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (Status IN ('pending', 'brewing', 'ready', 'archived')),
+    Items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    CreatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT UQ_KitchenTickets_Store_Code UNIQUE (StoreID, TicketCode)
+);
+CREATE INDEX IF NOT EXISTS idx_KitchenTickets_Store_Status ON KitchenTickets(StoreID, Status, CreatedAt);
+
+-- Đối chiếu giá hóa đơn POS với thực đơn máy chủ
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS PriceCheck VARCHAR(12) DEFAULT 'Unverified';
+ALTER TABLE Orders ADD COLUMN IF NOT EXISTS PriceCheckNote TEXT;
+ALTER TABLE Orders DROP CONSTRAINT IF EXISTS orders_pricecheck_check;
+ALTER TABLE Orders ADD CONSTRAINT orders_pricecheck_check CHECK (PriceCheck IN ('Verified', 'Unverified', 'Mismatch'));
+ALTER TABLE OrderDetails ADD COLUMN IF NOT EXISTS ExpectedUnitPrice NUMERIC(12, 2);
+
+-- Đơn đang mở theo bàn (đồng bộ waiter <-> POS)
+CREATE TABLE IF NOT EXISTS OpenOrders (
+    OpenOrderID SERIAL PRIMARY KEY,
+    StoreID INT NOT NULL REFERENCES Stores(StoreID) ON DELETE CASCADE,
+    TableKey VARCHAR(20) NOT NULL,                 -- ID bàn (hoặc 'takeaway')
+    Data JSONB NOT NULL,                           -- Giỏ hàng + khách + trạng thái đang mở của bàn
+    Version INT NOT NULL DEFAULT 1,                -- Tăng mỗi lần ghi, dùng để phát hiện xung đột giữa các thiết bị
+    UpdatedAt TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UpdatedBy VARCHAR(100),
+    CONSTRAINT UQ_OpenOrders_Store_Table UNIQUE (StoreID, TableKey)
+);

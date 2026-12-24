@@ -1184,8 +1184,45 @@
             }
 
             localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+            const savedTable = editId ? storeTables.find(t => t.id === parseInt(editId, 10)) : storeTables[storeTables.length - 1];
             closeTableModal();
             renderTables();
+
+            // Đồng bộ lên máy chủ (Neon DB)
+            if (savedTable) {
+                fetch('/api/tables', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: savedTable.id, name, area, capacity, status })
+                })
+                .then(async res => {
+                    await toastIfServerRejected(res.clone(), 'Không lưu được bàn lên máy chủ');
+                    return res.json();
+                })
+                .then(data => {
+                    if (data && data.success && data.data && data.data.TableID) {
+                        // ID từ DB có thể trùng ID của bàn mẫu cục bộ chưa đồng bộ -> đổi ID bàn cục bộ (kèm đơn đang mở trên POS)
+                        const newId = data.data.TableID;
+                        const clash = storeTables.find(t => t !== savedTable && t.id === newId);
+                        if (clash) {
+                            const freshId = Date.now() + Math.floor(Math.random() * 1000);
+                            try {
+                                const orders = JSON.parse(localStorage.getItem('pos_table_orders') || '{}');
+                                if (orders[String(clash.id)]) {
+                                    orders[String(freshId)] = orders[String(clash.id)];
+                                    delete orders[String(clash.id)];
+                                    localStorage.setItem('pos_table_orders', JSON.stringify(orders));
+                                }
+                            } catch (e) {}
+                            clash.id = freshId;
+                        }
+                        savedTable.id = newId;
+                        localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+                        renderTables();
+                    }
+                })
+                .catch(() => {});
+            }
         }
 
         function deleteTable(id) {
@@ -1197,6 +1234,15 @@
                 localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
                 renderTables();
                 showToast(`✓ Đã xóa bàn "${table.name}"`, 'info');
+                fetch(`/api/tables/${id}`, { method: 'DELETE' })
+                    .then(r => {
+                        if (r.status === 409) { // bàn còn đơn chưa thanh toán: đưa lại vào danh sách
+                            storeTables.push(table);
+                            localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+                            renderTables();
+                        }
+                        return toastIfServerRejected(r, 'Không xóa được bàn trên máy chủ');
+                    }).catch(() => {});
             }
         }
 
@@ -1536,7 +1582,10 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(itemPayload)
             })
-            .then(res => res.json())
+            .then(async res => {
+                await toastIfServerRejected(res.clone(), 'Không lưu được món lên máy chủ');
+                return res.json();
+            })
             .then(data => {
                 if (data && data.success && data.data && data.data.ItemID) {
                     targetItem.id = data.data.ItemID;
@@ -1567,7 +1616,7 @@
                 }
 
                 // Gửi lệnh xóa lên Neon API
-                fetch(`/api/menu/${id}`, { method: 'DELETE' }).catch(() => {});
+                fetch(`/api/menu/${id}`, { method: 'DELETE' }).then(r => toastIfServerRejected(r, 'Không xóa được món trên máy chủ')).catch(() => {});
 
                 renderMenu();
                 showToast(`✓ Đã xóa món "${item.name}"`, 'info');
@@ -1635,13 +1684,15 @@
                 return;
             }
 
-            storeToppings.push({
+            const newTopping = {
                 id: 'top-' + Date.now(),
                 name: name,
                 price: price
-            });
+            };
+            storeToppings.push(newTopping);
 
             localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+            syncToppingToServer(newTopping);
             nameInput.value = '';
             priceInput.value = '';
             renderToppingsManager();
@@ -1652,13 +1703,39 @@
             }
         }
 
+        // Gửi topping lên máy chủ; nhận ToppingID của DB thay cho id cục bộ
+        function syncToppingToServer(topping) {
+            return fetch('/api/toppings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: topping.id, name: topping.name, price: topping.price })
+            })
+            .then(async res => {
+                await toastIfServerRejected(res.clone(), 'Không lưu được topping lên máy chủ');
+                return res.json();
+            })
+            .then(data => {
+                if (data && data.success && data.data && data.data.ToppingID) {
+                    topping.id = data.data.ToppingID;
+                    localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                    try { renderToppingsManager(); } catch (e) {}
+                }
+            })
+            .catch(() => {});
+        }
+
         function deleteStoreTopping(id) {
-            const topping = storeToppings.find(t => t.id === id);
+            // id đi qua thuộc tính onclick nên luôn là chuỗi: so sánh dạng chuỗi
+            const topping = storeToppings.find(t => String(t.id) === String(id));
             if (!topping) return;
 
             if (confirm(`Bạn có chắc chắn muốn xóa topping "${topping.name}"?`)) {
-                storeToppings = storeToppings.filter(t => t.id !== id);
+                storeToppings = storeToppings.filter(t => String(t.id) !== String(id));
                 localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                if (/^\d+$/.test(String(topping.id))) {
+                    fetch('/api/toppings/' + topping.id, { method: 'DELETE' })
+                        .then(r => toastIfServerRejected(r, 'Không xóa được topping trên máy chủ')).catch(() => {});
+                }
                 renderToppingsManager();
                 showToast(`✓ Đã xóa topping "${topping.name}"`, 'info');
 
@@ -1932,11 +2009,20 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(apiPayload)
                 })
-                .then(res => res.json())
-                .then(data => {
-                    if (data && data.success && data.data && data.data.UserID) {
+                .then(res => res.json().then(data => ({ ok: res.ok, data })))
+                .then(({ ok, data }) => {
+                    if (ok && data && data.success && data.data && data.data.UserID) {
                         savedStaff.id = data.data.UserID;
                         localStorage.setItem('admin_store_staff', JSON.stringify(storeStaff));
+                    } else if (!ok && data && data.error) {
+                        // Server từ chối (vd: PIN trùng, vai trò sai) -> báo lỗi và hoàn tác bản ghi tạm trên máy
+                        if (!editId) {
+                            storeStaff = storeStaff.filter(s => s !== savedStaff);
+                            localStorage.setItem('admin_store_staff', JSON.stringify(storeStaff));
+                            try { closeCredentialsModal(); } catch (e) {}
+                            renderStaff();
+                        }
+                        showToast('⚠️ ' + data.error, 'error');
                     }
                 })
                 .catch(() => {});
@@ -1945,6 +2031,7 @@
             // Tự động mở cửa sổ thông tin đăng nhập cấp cho nhân viên ngay lập tức!
             if (savedStaff) {
                 setTimeout(() => {
+                    if (!storeStaff.includes(savedStaff)) return; // đã bị server từ chối và hoàn tác
                     openCredentialsModal(savedStaff.id);
                 }, 200);
             }
@@ -1961,7 +2048,7 @@
                 showToast(`✓ Đã xóa tài khoản "${staff.name}"`, 'info');
 
                 try {
-                    fetch(`/api/staff/${id}`, { method: 'DELETE' }).catch(() => {});
+                    fetch(`/api/staff/${id}`, { method: 'DELETE' }).then(r => toastIfServerRejected(r, 'Không xóa được nhân viên trên máy chủ')).catch(() => {});
                 } catch (e) {}
             }
         }
@@ -2084,6 +2171,7 @@
                             }">
                                 ${isVoided ? 'ĐÃ HỦY' : 'THÀNH CÔNG'}
                             </span>
+                            ${inv.priceCheck === 'Mismatch' ? `<span title="${String(inv.priceCheckNote || 'Giá không khớp thực đơn').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" class="ml-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 cursor-help">⚠ LỆCH GIÁ</span>` : ''}
                         </td>
                         <td class="py-3 px-5 text-right space-x-1.5">
                             <button onclick="openInvoiceActionModal('${inv.code}')" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 font-bold text-[11px] transition-all">
@@ -2148,6 +2236,12 @@
                 inv.status = 'voided';
                 inv.voidReason = reason;
                 localStorage.setItem('pos_invoices_history', JSON.stringify(history));
+                // Hủy trên máy chủ (404 = hóa đơn chưa từng được đồng bộ, bỏ qua)
+                fetch('/api/orders/void', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: inv.code, reason })
+                }).then(r => { if (r.status !== 404) return toastIfServerRejected(r, 'Không hủy được hóa đơn trên máy chủ'); }).catch(() => {});
                 closeInvoiceActionModal();
                 refreshInvoicesList();
                 showToast(`✓ Quản lý đã hủy hóa đơn ${activeInvoiceCode} thành công.`, 'info');
@@ -2181,6 +2275,15 @@
 
         function openUpgradeModal() {
             alert('Mở cổng nâng cấp gói Enterprise');
+        }
+
+        // Báo lỗi khi server từ chối (4xx/5xx có nội dung lỗi); mất mạng thì im lặng vì dữ liệu đã lưu cục bộ
+        async function toastIfServerRejected(res, prefix) {
+            if (!res || res.ok) return;
+            let msg = '';
+            try { msg = (await res.json()).error || ''; } catch (e) {}
+            if (res.status === 401) msg = msg || 'Phiên đăng nhập hết hạn, vui lòng đăng nhập lại!';
+            if (msg) showToast('⚠️ ' + prefix + ': ' + msg, 'error');
         }
 
         function showToast(msg, type = 'info') {
@@ -2496,7 +2599,7 @@
                         name: t.TableName,
                         area: t.AreaName,
                         capacity: t.Capacity,
-                        status: (t.Status || 'Available').toLowerCase()
+                        status: String(t.Status || 'Available').toLowerCase() === 'maintenance' ? 'maintenance' : 'active'
                     }));
                     localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
                     renderTables();
@@ -2527,6 +2630,64 @@
                     localStorage.setItem('admin_store_menu', JSON.stringify(storeMenu));
                     renderMenu();
                 }
+
+                // 3b. Topping: máy chủ có dữ liệu thì lấy về; máy chủ chưa có thì đẩy topping cục bộ lên (lần đồng bộ đầu tiên)
+                try {
+                    const topRes = await fetch('/api/toppings');
+                    const topData = await topRes.json();
+                    if (topData.source === 'Neon DB' && Array.isArray(topData.data)) {
+                        if (topData.data.length > 0) {
+                            storeToppings = topData.data.filter(t => t.IsAvailable !== false).map(t => ({ id: t.ToppingID, name: t.ToppingName, price: Number(t.Price) }));
+                            localStorage.setItem('admin_store_toppings', JSON.stringify(storeToppings));
+                            syncedCount += storeToppings.length;
+                        } else {
+                            for (const t of storeToppings) await syncToppingToServer(t);
+                        }
+                        try { renderToppingsManager(); } catch (e) {}
+                    }
+                } catch (e) {}
+
+                // 4. Kéo hóa đơn đã thanh toán từ các máy POS khác (gộp theo mã hóa đơn, không ghi đè bản cục bộ)
+                try {
+                    const ordRes = await fetch('/api/orders?details=1&limit=200');
+                    const ordData = await ordRes.json();
+                    if (ordData.source === 'Neon DB' && Array.isArray(ordData.data)) {
+                        const history = JSON.parse(localStorage.getItem('pos_invoices_history') || '[]');
+                        const fmt = n => Number(n || 0).toLocaleString('vi-VN') + ' đ';
+                        const methodName = { Cash: 'Tiền mặt', VietQR: 'VietQR Napas', Card: 'Thẻ POS' };
+                        let added = 0;
+                        ordData.data.forEach(o => {
+                            const local = history.find(h => h.code === o.OrderCode);
+                            const cancelled = o.OrderStatus === 'Cancelled';
+                            if (local) {
+                                if (cancelled && local.status !== 'voided') { local.status = 'voided'; local.voidReason = o.CancelReason || ''; }
+                                local.synced = true;
+                                local.priceCheck = o.PriceCheck; local.priceCheckNote = o.PriceCheckNote || '';
+                                return;
+                            }
+                            const note = String(o.CashierNote || '');
+                            history.push({
+                                code: o.OrderCode,
+                                time: new Date(o.CreatedAt).toLocaleString('vi-VN'),
+                                tableId: o.OrderType === 'TakeAway' ? 'takeaway' : (o.TableID || ''),
+                                tableName: note.split(' | ')[0] || (o.OrderType === 'TakeAway' ? 'Đơn Mang Đi' : 'Bàn'),
+                                items: (o.Items || []).map(i => ({ id: i.ItemID, name: i.ItemNameSnapshot, unitPrice: i.UnitPrice, quantity: i.Quantity, note: i.CustomerNote || '', itemTotal: i.TotalLineAmount })),
+                                subtotal: fmt(o.Subtotal), discount: fmt(o.DiscountAmount), vat: fmt(o.TaxAmount), total: fmt(o.TotalAmount),
+                                totalAmount: Number(o.TotalAmount) || 0,
+                                payMethod: methodName[o.PaymentMethod] || o.PaymentMethod || 'Tiền mặt',
+                                cashier: (note.split('Thu ngân: ')[1] || 'Thu ngân'),
+                                status: cancelled ? 'voided' : undefined,
+                                voidReason: cancelled ? (o.CancelReason || '') : undefined,
+                                synced: true,
+                                priceCheck: o.PriceCheck, priceCheckNote: o.PriceCheckNote || ''
+                            });
+                            added++;
+                        });
+                        localStorage.setItem('pos_invoices_history', JSON.stringify(history));
+                        try { refreshInvoicesList(); } catch (e) {}
+                        syncedCount += added;
+                    }
+                } catch (e) { /* bỏ qua: vai trò không có quyền xem hóa đơn hoặc mất mạng */ }
 
                 openExportSqlModal(); // Cập nhật lại số liệu thống kê trong modal
                 showToast(`✓ Đã đồng bộ thành công dữ liệu mới nhất từ Neon PostgreSQL về App!`, 'success');

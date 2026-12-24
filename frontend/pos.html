@@ -82,6 +82,8 @@
         }
     </style>
     <script src="js/auth.js"></script>
+    <script src="js/catalog.js"></script>
+    <script src="js/openorders.js"></script>
 </head>
 <body class="h-full font-sans antialiased bg-slate-950 text-slate-100 flex flex-col">
 
@@ -929,57 +931,63 @@
             localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
         }
 
+        // Đơn mẫu để demo khi chạy offline / mở file trực tiếp (KHÔNG nạp khi đã đăng nhập thật với máy chủ)
+        function getSampleTableOrders() {
+            return {
+            '1': {
+                cart: [
+                    { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, emoji: '☕', note: 'Size M • 100% Đá', itemTotal: 70000 },
+                    { id: 6, name: 'Bánh Tiramisu Truyền Thống', unitPrice: 40000, quantity: 1, emoji: '🍰', note: 'Chuẩn', itemTotal: 40000 }
+                ],
+                customer: null,
+                orderMode: 'dine-in',
+                status: 'occupied',
+                openedAt: Date.now() - 32 * 60 * 1000, // 32 phút trước
+                directDiscount: 0
+            },
+            '3': {
+                cart: [
+                    { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 55000, quantity: 2, emoji: '🪷', note: 'Size L • +Trân Châu Trắng', itemTotal: 110000 },
+                    { id: 4, name: 'Trà Đào Cam Sả Tươi', unitPrice: 42000, quantity: 1, emoji: '🍑', note: 'Size M • Ít đường', itemTotal: 42000 },
+                    { id: 5, name: 'Matcha Đá Xay Hạnh Nhân', unitPrice: 48000, quantity: 1, emoji: '🍃', note: 'Size M • Kem tươi', itemTotal: 48000 }
+                ],
+                customer: { name: 'Nguyễn Văn An', phone: '0901234567', tier: 'Vàng', discountPercent: 10, points: 450 },
+                orderMode: 'dine-in',
+                status: 'billing', // Khách gọi tính tiền / Đã in tạm tính
+                openedAt: Date.now() - 48 * 60 * 1000, // 48 phút trước
+                directDiscount: 0
+            },
+            '6': {
+                cart: [
+                    { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 4, emoji: '☕', note: 'Size M • Uống tại bàn', itemTotal: 140000 },
+                    { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 2, emoji: '🥤', note: 'Size M • Đậm vị', itemTotal: 58000 }
+                ],
+                customer: null,
+                orderMode: 'dine-in',
+                status: 'occupied',
+                openedAt: Date.now() - 18 * 60 * 1000, // 18 phút trước
+                directDiscount: 0
+            },
+            'takeaway': {
+                cart: [
+                    { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 45000, quantity: 1, emoji: '🪷', note: 'Mang đi túi đôi', itemTotal: 45000 },
+                    { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 1, emoji: '🥤', note: 'Mang đi', itemTotal: 29000 }
+                ],
+                customer: null,
+                orderMode: 'take-away',
+                status: 'occupied',
+                openedAt: Date.now() - 8 * 60 * 1000,
+                directDiscount: 0
+            }
+        };
+        }
+
         let tableOrders = JSON.parse(localStorage.getItem('pos_table_orders') || 'null');
-        // Nạp đơn hàng mẫu thực tế cho 3 bàn nếu chưa có để thu ngân có dữ liệu thao tác ngay
+        // Đăng nhập thật: đơn mở lấy từ máy chủ (js/openorders.js), không nạp đơn mẫu để khỏi đẩy dữ liệu giả lên DB
+        const posHasServerSession = !!(window.CafeCatalog && CafeCatalog.hasServerSession());
         if (!tableOrders || Object.keys(tableOrders).length === 0) {
-            tableOrders = {
-                '1': {
-                    cart: [
-                        { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 2, emoji: '☕', note: 'Size M • 100% Đá', itemTotal: 70000 },
-                        { id: 6, name: 'Bánh Tiramisu Truyền Thống', unitPrice: 40000, quantity: 1, emoji: '🍰', note: 'Chuẩn', itemTotal: 40000 }
-                    ],
-                    customer: null,
-                    orderMode: 'dine-in',
-                    status: 'occupied',
-                    openedAt: Date.now() - 32 * 60 * 1000, // 32 phút trước
-                    directDiscount: 0
-                },
-                '3': {
-                    cart: [
-                        { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 55000, quantity: 2, emoji: '🪷', note: 'Size L • +Trân Châu Trắng', itemTotal: 110000 },
-                        { id: 4, name: 'Trà Đào Cam Sả Tươi', unitPrice: 42000, quantity: 1, emoji: '🍑', note: 'Size M • Ít đường', itemTotal: 42000 },
-                        { id: 5, name: 'Matcha Đá Xay Hạnh Nhân', unitPrice: 48000, quantity: 1, emoji: '🍃', note: 'Size M • Kem tươi', itemTotal: 48000 }
-                    ],
-                    customer: { name: 'Nguyễn Văn An', phone: '0901234567', tier: 'Vàng', discountPercent: 10, points: 450 },
-                    orderMode: 'dine-in',
-                    status: 'billing', // Khách gọi tính tiền / Đã in tạm tính
-                    openedAt: Date.now() - 48 * 60 * 1000, // 48 phút trước
-                    directDiscount: 0
-                },
-                '6': {
-                    cart: [
-                        { id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: 4, emoji: '☕', note: 'Size M • Uống tại bàn', itemTotal: 140000 },
-                        { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 2, emoji: '🥤', note: 'Size M • Đậm vị', itemTotal: 58000 }
-                    ],
-                    customer: null,
-                    orderMode: 'dine-in',
-                    status: 'occupied',
-                    openedAt: Date.now() - 18 * 60 * 1000, // 18 phút trước
-                    directDiscount: 0
-                },
-                'takeaway': {
-                    cart: [
-                        { id: 2, name: 'Trà Sen Vàng Hạt Dẻ', unitPrice: 45000, quantity: 1, emoji: '🪷', note: 'Mang đi túi đôi', itemTotal: 45000 },
-                        { id: 3, name: 'Cà Phê Sữa Đá Sài Gòn', unitPrice: 29000, quantity: 1, emoji: '🥤', note: 'Mang đi', itemTotal: 29000 }
-                    ],
-                    customer: null,
-                    orderMode: 'take-away',
-                    status: 'occupied',
-                    openedAt: Date.now() - 8 * 60 * 1000,
-                    directDiscount: 0
-                }
-            };
-            localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
+            tableOrders = posHasServerSession ? {} : getSampleTableOrders();
+            if (!posHasServerSession) localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
         }
 
         let invoicesHistory = JSON.parse(localStorage.getItem('pos_invoices_history') || '[]');
@@ -1019,6 +1027,22 @@
             renderCurrentTableBill();
         }
 
+        // Tên hiển thị của bàn (lấy từ danh sách bàn, không suy từ mã)
+        function tableLabelOf(tableId) {
+            if (String(tableId) === 'takeaway') return 'Đơn Mang Đi';
+            const t = storeTables.find(x => String(x.id) === String(tableId));
+            return t ? t.name : `Bàn #${tableId}`;
+        }
+
+        // Danh sách bàn để hiển thị, gồm cả đơn đang mở của bàn không còn trong danh sách (để thu ngân vẫn thanh toán được)
+        function visibleTables() {
+            const known = new Set(storeTables.map(t => String(t.id)));
+            const orphans = Object.keys(tableOrders)
+                .filter(k => k !== 'takeaway' && !known.has(k) && tableOrders[k] && tableOrders[k].cart && tableOrders[k].cart.length > 0)
+                .map(k => ({ id: k, name: `Bàn #${k}`, area: 'Bàn đã xóa', capacity: 0 }));
+            return storeTables.concat(orphans);
+        }
+
         function reloadTableOrders() {
             tableOrders = JSON.parse(localStorage.getItem('pos_table_orders') || '{}');
             storeTables = JSON.parse(localStorage.getItem('admin_store_tables') || '[]');
@@ -1031,7 +1055,7 @@
             if (!container) return;
 
             const areas = ['all'];
-            storeTables.forEach(t => {
+            visibleTables().forEach(t => {
                 const a = t.area || 'Tầng 1';
                 if (!areas.includes(a)) areas.push(a);
             });
@@ -1040,8 +1064,8 @@
                 const isActive = currentAreaFilter === area;
                 let label = area === 'all' ? '✨ Tất Cả Bàn' : area;
                 let count = 0;
-                if (area === 'all') count = storeTables.length;
-                else count = storeTables.filter(t => (t.area || 'Tầng 1') === area).length;
+                if (area === 'all') count = visibleTables().length;
+                else count = visibleTables().filter(t => (t.area || 'Tầng 1') === area).length;
 
                 return `
                     <button onclick="setAreaFilter('${area}')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
@@ -1092,7 +1116,7 @@
             if (!grid) return;
 
             // Lọc theo khu vực và trạng thái
-            const filtered = storeTables.filter(t => {
+            const filtered = visibleTables().filter(t => {
                 const matchArea = (currentAreaFilter === 'all' || (t.area || 'Tầng 1') === currentAreaFilter);
                 const order = tableOrders[String(t.id)];
                 const isOccupied = order && order.cart && order.cart.length > 0;
@@ -1160,10 +1184,10 @@
                             <div class="flex items-start justify-between gap-1 mb-1.5">
                                 <div>
                                     <h3 class="text-sm font-black text-white flex items-center gap-1.5">
-                                        <span>${t.name}</span>
+                                        <span>${CafeCatalog.escapeHtml(t.name)}</span>
                                         ${isSelected ? '<span class="text-[9px] bg-amber-500 text-slate-950 px-1 rounded font-black">ĐANG CHỌN</span>' : ''}
                                     </h3>
-                                    <span class="text-[10px] text-slate-400 block">${t.area || 'Tầng 1'} • 👥 ${t.capacity || 4} chỗ</span>
+                                    <span class="text-[10px] text-slate-400 block">${CafeCatalog.escapeHtml(t.area || 'Tầng 1')} • 👥 ${t.capacity || 4} chỗ</span>
                                 </div>
                                 ${statusBadge}
                             </div>
@@ -1213,9 +1237,9 @@
             let billingCount = 0;
             let pendingTotalMoney = 0;
 
-            const totalTablesCount = storeTables.length;
+            const totalTablesCount = visibleTables().length;
 
-            storeTables.forEach(t => {
+            visibleTables().forEach(t => {
                 const order = tableOrders[String(t.id)];
                 if (order && order.cart && order.cart.length > 0) {
                     occupiedCount++;
@@ -1272,7 +1296,7 @@
             const btnPrebill = document.getElementById('btn-prebill');
             const listContainer = document.getElementById('bill-items-list');
 
-            let tableName = 'Bàn ' + tableId;
+            let tableName = tableLabelOf(tableId);
             let areaName = 'Tầng 1';
 
             if (tableId === 'takeaway') {
@@ -1299,7 +1323,7 @@
                 listContainer.innerHTML = `
                     <div class="h-full flex flex-col items-center justify-center text-center p-8 text-slate-500">
                         <span class="text-5xl mb-3">🪑</span>
-                        <p class="text-sm font-bold text-slate-300">${tableName} chưa có món nào</p>
+                        <p class="text-sm font-bold text-slate-300">${CafeCatalog.escapeHtml(tableName)} chưa có món nào</p>
                         <p class="text-xs text-slate-500 mt-1 max-w-xs">Bấm "+ Thêm món" ở trên để mở hóa đơn mới cho bàn này.</p>
                     </div>
                 `;
@@ -1416,7 +1440,7 @@
             const order = tableOrders[currentSelectedTableId];
             if (!order || !order.cart || order.cart.length === 0) return;
 
-            if (confirm(`Bạn có chắc muốn hủy đơn và trả bàn ${currentSelectedTableId} về trạng thái Trống?`)) {
+            if (confirm(`Bạn có chắc muốn hủy đơn và trả ${tableLabelOf(currentSelectedTableId)} về trạng thái Trống?`)) {
                 delete tableOrders[currentSelectedTableId];
                 localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
                 renderFloorPlan();
@@ -1470,7 +1494,7 @@
                 qrBankDisplay.textContent = `${bankCode} • ${bankAcc} (${bankName})`;
             }
 
-            const tableLabel = currentSelectedTableId === 'takeaway' ? 'MANG VE' : `BAN ${currentSelectedTableId}`;
+            const tableLabel = currentSelectedTableId === 'takeaway' ? 'MANG VE' : tableLabelOf(currentSelectedTableId).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'D').replace(/[^A-Za-z0-9 ]/g, '').toUpperCase();
             const addInfo = encodeURIComponent(`AROMA ${tableLabel}`);
             const vietqrUrl = `https://api.vietqr.io/image/${bankCode}-${bankAcc}-compact2.jpg?amount=${totalAmount}&addInfo=${addInfo}&accountName=${encodeURIComponent(bankName)}`;
             qrImg.src = vietqrUrl;
@@ -1516,22 +1540,104 @@
         }
 
         // =========================================================================
+        // ĐỒNG BỘ HÓA ĐƠN LÊN MÁY CHỦ (Neon DB)
+        // Hóa đơn luôn lưu cục bộ trước; hàng đợi 'pos_invoices_unsynced' được gửi lại khi có mạng/đăng nhập lại.
+        // Server idempotent theo mã hóa đơn nên gửi lại nhiều lần không bị trùng.
+        // =========================================================================
+        const parseMoneyText = (t) => parseInt(String(t || '').replace(/[^\d]/g, ''), 10) || 0;
+        let invoiceFlushRunning = false;
+
+        let invoiceFlushAgain = false; // có hóa đơn mới trong lúc đang gửi
+        function queueInvoiceForServer(inv) {
+            try {
+                const q = JSON.parse(localStorage.getItem('pos_invoices_unsynced') || '[]');
+                if (!q.includes(inv.code)) q.push(inv.code);
+                localStorage.setItem('pos_invoices_unsynced', JSON.stringify(q));
+            } catch (e) {}
+            flushUnsyncedInvoices();
+        }
+
+        async function flushUnsyncedInvoices() {
+            if (invoiceFlushRunning) { invoiceFlushAgain = true; return; }
+            invoiceFlushRunning = true;
+            try {
+                const queue = JSON.parse(localStorage.getItem('pos_invoices_unsynced') || '[]');
+                // Đọc lại hàng đợi trước mỗi lần ghi: có thể vừa có hóa đơn mới trong lúc chờ mạng
+                const editQueue = (fn) => localStorage.setItem('pos_invoices_unsynced', JSON.stringify(fn(JSON.parse(localStorage.getItem('pos_invoices_unsynced') || '[]'))));
+                for (const code of queue) {
+                    const inv = invoicesHistory.find(i => i.code === code);
+                    let done = !inv; // hóa đơn không còn trong lịch sử -> bỏ khỏi hàng đợi
+                    if (inv) {
+                        try {
+                            const res = await fetch('/api/orders', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    code: inv.code, tableId: inv.tableId, tableName: inv.tableName, payMethod: inv.payMethod, cashier: inv.cashier,
+                                    subtotal: parseMoneyText(inv.subtotal), discount: parseMoneyText(inv.discount), tax: parseMoneyText(inv.vat),
+                                    total: inv.totalAmount, items: inv.items
+                                })
+                            });
+                            if (res.ok) {
+                                inv.synced = true; done = true;
+                                try {
+                                    const body = await res.json();
+                                    const pc = body && body.data && body.data.PriceCheck;
+                                    if (pc) { inv.priceCheck = pc; inv.priceCheckNote = body.data.PriceCheckNote || ''; }
+                                    if (pc === 'Mismatch') showToast('⚠️ Hóa đơn ' + inv.code + ' có giá lệch so với thực đơn trên máy chủ - đã ghi nhận để quản lý đối soát.', 'warning');
+                                } catch (e) {}
+                            }
+                            else if (res.status === 409) {
+                                // Mã đã thuộc về một hóa đơn khác (mã 6 số của bản cũ có thể trùng): cấp mã mới, gửi ở lượt sau
+                                inv.code = newInvoiceCode();
+                                editQueue(q => q.map(c => c === code ? inv.code : c));
+                                invoiceFlushAgain = true;
+                            }
+                            else if (res.status === 400 || res.status === 403 || res.status === 422) { inv.syncError = true; done = true; showToast('⚠️ Máy chủ từ chối hóa đơn ' + inv.code, 'warning'); }
+                            // 401/5xx/lỗi mạng: giữ lại trong hàng đợi, thử lại sau
+                        } catch (e) { break; }
+                    }
+                    if (done) editQueue(q => q.filter(c => c !== code));
+                }
+                localStorage.setItem('pos_invoices_history', JSON.stringify(invoicesHistory));
+            } finally {
+                invoiceFlushRunning = false;
+                if (invoiceFlushAgain) { invoiceFlushAgain = false; setTimeout(flushUnsyncedInvoices, 0); }
+            }
+        }
+        window.addEventListener('load', () => { setTimeout(flushUnsyncedInvoices, 1500); });
+        setInterval(flushUnsyncedInvoices, 60000);
+
+        // =========================================================================
         // THAO TÁC THANH TOÁN & IN BILL K80
         // =========================================================================
+        // Mã hóa đơn: ngày + giây trong ngày + 4 ký tự ngẫu nhiên. Máy chủ chống gửi trùng theo mã nên mã phải không lặp lại.
+        function newInvoiceCode() {
+            const d = new Date(), p2 = n => String(n).padStart(2, '0');
+            const sec = (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()).toString(36).padStart(4, '0');
+            const rnd = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => (n % 36).toString(36)).join('');
+            return `INV-${String(d.getFullYear()).slice(2)}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${(sec + rnd).toUpperCase()}`;
+        }
+
+        function currentCashierName() {
+            const u = window.CafeAuth && CafeAuth.getCurrentUser();
+            return (u && (u.fullName || u.username)) || 'Thu Ngân';
+        }
+
         function executeCheckoutAndPrint() {
             const order = tableOrders[currentSelectedTableId];
             if (!order || !order.cart || order.cart.length === 0) return;
 
             playSuccessSound();
 
-            const invCode = 'INV-' + Math.floor(100000 + Math.random() * 900000);
+            const invCode = newInvoiceCode();
             const totalText = document.getElementById('bill-final-total').textContent;
             const totalAmount = parseInt(totalText.replace(/[^\d]/g, ''), 10) || 0;
             const subtotalText = document.getElementById('bill-subtotal').textContent;
             const discountText = document.getElementById('bill-discount-val').textContent;
             const vatText = document.getElementById('bill-vat').textContent;
 
-            const tableLabel = currentSelectedTableId === 'takeaway' ? 'Đơn Mang Đi' : `Bàn 0${currentSelectedTableId}`;
+            const tableLabel = tableLabelOf(currentSelectedTableId);
 
             // Lưu vào Lịch sử hóa đơn (Doanh thu)
             const newInvoice = {
@@ -1546,11 +1652,12 @@
                 total: totalText,
                 totalAmount: totalAmount,
                 payMethod: currentPayTab === 'vietqr' ? 'VietQR Napas' : (currentPayTab === 'cash' ? 'Tiền mặt' : 'Thẻ POS'),
-                cashier: 'Trần Thu Ngân'
+                cashier: currentCashierName()
             };
 
             invoicesHistory.unshift(newInvoice);
             localStorage.setItem('pos_invoices_history', JSON.stringify(invoicesHistory));
+            queueInvoiceForServer(newInvoice);
 
             // Xóa bàn khỏi danh sách bàn có khách (Trả về Bàn Trống)
             delete tableOrders[currentSelectedTableId];
@@ -1576,7 +1683,7 @@
                 order.status = 'billing';
                 localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
                 renderFloorPlan();
-                showToast(`✓ Đã in tạm tính & gắn cờ Chờ Thanh Toán cho ${currentSelectedTableId}`, 'info');
+                showToast(`✓ Đã in tạm tính & gắn cờ Chờ Thanh Toán cho ${tableLabelOf(currentSelectedTableId)}`, 'info');
             }
         }
 
@@ -1587,7 +1694,7 @@
             playBeep();
             const modal = document.getElementById('quick-add-modal');
             const tableTitle = document.getElementById('quick-modal-table-title');
-            tableTitle.textContent = currentSelectedTableId === 'takeaway' ? 'Đơn Mang Về' : `Bàn ${currentSelectedTableId}`;
+            tableTitle.textContent = tableLabelOf(currentSelectedTableId);
             renderQuickItemsList();
             modal.classList.remove('hidden');
         }
@@ -1660,7 +1767,7 @@
 
             localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
             renderFloorPlan();
-            showToast(`+1 ${item.name} vào ${currentSelectedTableId}!`, 'success');
+            showToast(`+1 ${item.name} vào ${tableLabelOf(currentSelectedTableId)}!`, 'success');
         }
 
         // =========================================================================
@@ -1703,7 +1810,7 @@
             if (!order || !order.cart || order.cart.length === 0) return;
 
             playBeep();
-            const tableLabel = currentSelectedTableId === 'takeaway' ? 'Mang đi' : `Bàn 0${currentSelectedTableId}`;
+            const tableLabel = tableLabelOf(currentSelectedTableId);
             document.getElementById('prebill-table').textContent = tableLabel;
             document.getElementById('prebill-time').textContent = new Date().toLocaleString('vi-VN');
 
@@ -1754,7 +1861,7 @@
             playBeep();
             const modal = document.getElementById('transfer-merge-modal');
             const order = tableOrders[currentSelectedTableId];
-            const sourceName = currentSelectedTableId === 'takeaway' ? 'Đơn Mang Đi' : `Bàn ${currentSelectedTableId}`;
+            const sourceName = tableLabelOf(currentSelectedTableId);
 
             document.getElementById('transfer-source-name').textContent = sourceName;
             document.getElementById('transfer-source-status').textContent = (order && order.cart) ? `• ${order.cart.length} món` : '• Bàn trống';
@@ -1766,7 +1873,7 @@
                 if (tId === currentSelectedTableId) return '';
                 const tOrder = tableOrders[tId];
                 const statusStr = (tOrder && tOrder.cart && tOrder.cart.length > 0) ? `(Có khách - ${tOrder.cart.length} món)` : '(Trống)';
-                return `<option value="${tId}">${t.name} - ${t.area || 'Tầng 1'} ${statusStr}</option>`;
+                return `<option value="${tId}">${CafeCatalog.escapeHtml(t.name)} - ${CafeCatalog.escapeHtml(t.area || 'Tầng 1')} ${statusStr}</option>`;
             }).join('');
 
             modal.classList.remove('hidden');
@@ -1804,6 +1911,16 @@
                 return;
             }
 
+            if (!targetId || targetId === currentSelectedTableId) {
+                alert('Vui lòng chọn bàn đích!');
+                return;
+            }
+            const targetBusy = tableOrders[targetId] && tableOrders[targetId].cart && tableOrders[targetId].cart.length > 0;
+            if (transferAction === 'move' && targetBusy) {
+                alert(`${tableLabelOf(targetId)} đang có khách. Hãy chọn "Gộp bàn" hoặc chuyển sang bàn trống.`);
+                return;
+            }
+
             if (transferAction === 'move') {
                 tableOrders[targetId] = { ...sourceOrder };
                 delete tableOrders[currentSelectedTableId];
@@ -1814,6 +1931,12 @@
                     tableOrders[targetId] = targetOrder;
                 } else {
                     targetOrder.cart = [...targetOrder.cart, ...sourceOrder.cart];
+                    // Cộng cả số ly đã gửi pha chế để không bị gửi lại
+                    if (sourceOrder.sent || targetOrder.sent) {
+                        const sent = { ...(targetOrder.sent || {}) };
+                        Object.entries(sourceOrder.sent || {}).forEach(([k, q]) => { sent[k] = (sent[k] || 0) + q; });
+                        targetOrder.sent = sent;
+                    }
                 }
                 delete tableOrders[currentSelectedTableId];
             }
@@ -2049,6 +2172,12 @@
         // =========================================================================
         // INITIALIZATION
         // =========================================================================
+                // Đồng bộ đơn đang mở theo bàn giữa các thiết bị + kéo thực đơn/topping mới nhất (khi đã đăng nhập thật)
+        window.addEventListener('load', () => { CafeOpenOrders.start({
+                    onRemoteChange: () => { try { reloadTableOrders(); } catch (e) {} },
+                    onNotice: (m) => showToast('⚠️ ' + m, 'warning')
+                }); CafeCatalog.refresh(() => { try { reloadTableOrders(); } catch (e) {} }); setInterval(() => { CafeCatalog.refresh(() => { try { reloadTableOrders(); } catch (e) {} }); }, 60000); });
+
         document.addEventListener('DOMContentLoaded', () => {
             // Check auth session
             if (window.CafeAuth) {

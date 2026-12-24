@@ -54,6 +54,8 @@
         }
     </style>
     <script src="js/auth.js"></script>
+    <script src="js/catalog.js"></script>
+    <script src="js/openorders.js"></script>
 </head>
 <body class="h-[100dvh] font-sans antialiased bg-slate-950 text-slate-100 select-none flex flex-col justify-between overflow-hidden">
 
@@ -407,6 +409,23 @@
             { id: 14, cat: 'topping', name: 'Kem Phô Mai Cheese', price: 12000, emoji: '🧀', desc: 'Béo ngậy thơm ngon' }
         ];
 
+        // Danh mục mới từ máy chủ: vẽ lại; nếu bàn đang chọn không còn tồn tại thì chuyển sang bàn đầu tiên
+        function onCatalogChange() {
+            try {
+                renderMenu();
+                const tables = getActiveTables();
+                const cur = tables.find(t => String(t.id) === String(currentTableId));
+                if (cur) currentTableName = cur.name;
+                else if (cart.length === 0 && tables.length > 0) {
+                    currentTableId = String(tables[0].id);
+                    currentTableName = tables[0].name;
+                }
+                loadTableOrders();
+                updateTableSelectionUI();
+                renderTableSelectionSheet();
+            } catch (e) {}
+        }
+
         // Global State
         let currentFilter = 'all';
         let currentTableId = '1';
@@ -427,6 +446,12 @@
         };
 
         // Initialize
+                // Đồng bộ đơn đang mở theo bàn giữa các thiết bị + kéo thực đơn/topping mới nhất (khi đã đăng nhập thật)
+        window.addEventListener('load', () => { CafeOpenOrders.start({
+                    onRemoteChange: () => { try { loadTableOrders(); renderTableSelectionSheet(); updateTableSelectionUI(); } catch (e) {} },
+                    onNotice: (m) => showToast('⚠️ ' + m, 'warning')
+                }); CafeCatalog.refresh(onCatalogChange); setInterval(() => { CafeCatalog.refresh(onCatalogChange); }, 60000); });
+
         window.addEventListener('DOMContentLoaded', () => {
             loadStaffName();
             loadTableOrders();
@@ -437,13 +462,13 @@
         // Listen to cross-tab updates (from POS, Admin, Barista)
         syncChannel.onmessage = (e) => {
             const data = e.data;
-            if (data.type === 'INVOICE_PAID' && data.tableId == currentTableId) {
+            if ((data.type === 'INVOICE_PAID' || data.type === 'ORDER_PAID') && data.tableId == currentTableId) {
                 cart = [];
                 tableOrders = JSON.parse(localStorage.getItem('pos_table_orders') || '{}');
                 renderCartSummary();
-                showToast(`Bàn ${currentTableName} vừa thanh toán tại Quầy POS!`, 'info');
+                showToast(`${currentTableName} vừa thanh toán tại Quầy POS!`, 'info');
             } else if (data.type === 'MENU_UPDATED' || data.type === 'TABLES_UPDATED' || data.type === 'TOPPINGS_UPDATED') {
-                renderMenu();
+                onCatalogChange();
             }
         };
 
@@ -485,7 +510,20 @@
 
         function loadTableOrders() {
             tableOrders = JSON.parse(localStorage.getItem('pos_table_orders') || '{}');
-            cart = tableOrders[currentTableId] ? [...tableOrders[currentTableId].cart] : [];
+            // Đơn mang đi dùng chung mã 'takeaway' với POS (bản cũ của màn hình này dùng '0')
+            if (tableOrders['0'] && !tableOrders['takeaway']) {
+                tableOrders['takeaway'] = tableOrders['0'];
+                delete tableOrders['0'];
+                localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
+            }
+            // Món do POS thêm không có cartKey, món gộp từ máy khác có thể trùng: cấp lại để nút +/- tác động đúng dòng
+            const seen = new Set();
+            cart = (tableOrders[currentTableId] ? tableOrders[currentTableId].cart : []).map((i, idx) => {
+                const item = { ...i };
+                if (!item.cartKey || seen.has(item.cartKey)) item.cartKey = Date.now() + idx * 1000 + Math.floor(Math.random() * 1000);
+                seen.add(item.cartKey);
+                return item;
+            });
             renderCartSummary();
         }
 
@@ -515,19 +553,19 @@
             }));
         }
 
+        const TAKEAWAY_TABLE = { id: 'takeaway', name: 'Mang đi (Take-away)', area: 'Quầy bar', capacity: 1, status: 'active' };
+
         function getActiveTables() {
             const adminTables = JSON.parse(localStorage.getItem('admin_store_tables') || 'null');
-            if (adminTables && adminTables.length > 0) {
-                return adminTables;
-            }
-            return [
+            const tables = (adminTables && adminTables.length > 0) ? adminTables : [
                 { id: 1, name: 'Bàn 01', area: 'Tầng 1', capacity: 4, status: 'active' },
                 { id: 2, name: 'Bàn 02', area: 'Tầng 1', capacity: 4, status: 'active' },
                 { id: 3, name: 'Bàn 03', area: 'Sân Vườn', capacity: 6, status: 'active' },
                 { id: 4, name: 'Bàn VIP 01', area: 'Lầu 1', capacity: 8, status: 'active' },
-                { id: 5, name: 'Bàn 05', area: 'Sân Vườn', capacity: 4, status: 'active' },
-                { id: 0, name: 'Mang đi (Take-away)', area: 'Quầy bar', capacity: 1, status: 'active' }
+                { id: 5, name: 'Bàn 05', area: 'Sân Vườn', capacity: 4, status: 'active' }
             ];
+            // Bàn bảo trì chỉ hiện khi còn đơn chưa thanh toán
+            return tables.filter(t => t.status !== 'maintenance' || tableOrders[t.id]).concat([TAKEAWAY_TABLE]);
         }
 
         // ==========================================
@@ -849,9 +887,13 @@
 
         function saveCurrentCart() {
             if (cart.length > 0) {
+                const prev = tableOrders[currentTableId] || {};
                 tableOrders[currentTableId] = {
+                    ...prev, // giữ khách quen, giảm giá, giờ mở bàn do POS ghi
                     cart: cart,
-                    orderMode: currentTableId == '0' ? 'take-away' : 'dine-in',
+                    orderMode: currentTableId === 'takeaway' ? 'take-away' : 'dine-in',
+                    status: 'occupied', // đổi món thì tạm tính đã in không còn đúng
+                    openedAt: prev.openedAt || Date.now(),
                     savedAt: new Date().toLocaleTimeString('vi-VN')
                 };
             } else {
@@ -918,29 +960,83 @@
         // ==========================================
         // SUBMIT ORDER TO BARISTA & POS (BẮN BẾP)
         // ==========================================
+        // Gửi phiếu lên máy chủ; phiếu chưa gửi được (mất mạng) nằm trong 'barista_tickets_unsynced' và được gửi lại sau.
+        // Server idempotent theo mã phiếu nên gửi lại không bị trùng.
+        let ticketFlushRunning = false;
+        function queueTicketForServer(ticket) {
+            try {
+                const q = JSON.parse(localStorage.getItem('barista_tickets_unsynced') || '[]');
+                if (!q.includes(ticket.id)) q.push(ticket.id);
+                localStorage.setItem('barista_tickets_unsynced', JSON.stringify(q));
+            } catch (e) {}
+            flushUnsyncedTickets();
+        }
+
+        async function flushUnsyncedTickets() {
+            if (ticketFlushRunning) return;
+            ticketFlushRunning = true;
+            try {
+                const queue = JSON.parse(localStorage.getItem('barista_tickets_unsynced') || '[]');
+                const tickets = JSON.parse(localStorage.getItem('barista_orders') || '[]');
+                for (const code of queue) {
+                    const t = tickets.find(x => x.id === code);
+                    let done = !t; // phiếu đã bị barista xóa khỏi máy này -> bỏ khỏi hàng đợi
+                    if (t) {
+                        try {
+                            const res = await fetch('/api/barista/tickets', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    code: t.id, tableId: t.tableId, tableName: t.tableName, waiterName: t.waiterName,
+                                    items: (t.items || []).map(i => ({ name: i.name, size: i.size || '', quantity: i.quantity, note: i.note || '' }))
+                                })
+                            });
+                            if (res.ok || res.status === 400 || res.status === 403) done = true; // 400/403: server từ chối vĩnh viễn
+                        } catch (e) { break; } // mất mạng: thử lại sau
+                    }
+                    // Đọc lại hàng đợi trước khi ghi: có thể vừa có phiếu mới trong lúc chờ mạng
+                    if (done) localStorage.setItem('barista_tickets_unsynced', JSON.stringify(
+                        JSON.parse(localStorage.getItem('barista_tickets_unsynced') || '[]').filter(c => c !== code)));
+                }
+            } finally {
+                ticketFlushRunning = false;
+            }
+        }
+        window.addEventListener('load', () => { setTimeout(flushUnsyncedTickets, 1500); });
+        setInterval(flushUnsyncedTickets, 30000);
+
         function submitOrderToBarista() {
             if (cart.length === 0) {
                 showToast('Chưa có món nào để gửi sang Pha Chế!', 'warning');
                 return;
             }
 
-            playDingSuccess();
             saveCurrentCart();
+            // Chỉ gửi phần món chưa gửi: bàn gọi thêm thì barista không pha lại các ly đã gửi
+            const newItems = CafeOpenOrders.unsentLines(tableOrders[currentTableId]);
+            if (newItems.length === 0) {
+                showToast('Các món của bàn này đã được gửi sang Pha Chế rồi!', 'warning');
+                return;
+            }
+            CafeOpenOrders.markSent(tableOrders[currentTableId]);
+            localStorage.setItem('pos_table_orders', JSON.stringify(tableOrders));
+            playDingSuccess();
 
             // Append to barista queue in localStorage
             let baristaOrders = JSON.parse(localStorage.getItem('barista_orders') || '[]');
             const newBaristaTicket = {
-                id: 'TKT-' + Date.now().toString().slice(-4),
+                id: 'TKT-' + Date.now().toString(36).toUpperCase().slice(-5) + Math.floor(Math.random() * 36).toString(36).toUpperCase(),
                 tableId: currentTableId,
                 tableName: currentTableName,
                 waiterName: currentStaffName,
                 time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                items: JSON.parse(JSON.stringify(cart)),
+                items: JSON.parse(JSON.stringify(newItems)),
                 status: 'pending', // pending -> brewing -> ready
                 timestamp: Date.now()
             };
             baristaOrders.push(newBaristaTicket);
             localStorage.setItem('barista_orders', JSON.stringify(baristaOrders));
+            queueTicketForServer(newBaristaTicket);
 
             // Broadcast real-time event to Barista screen & Cashier POS
             syncChannel.postMessage({
@@ -979,15 +1075,15 @@
                 const itemCount = hasOrder ? tableOrders[t.id].cart.reduce((s, i) => s + i.quantity, 0) : 0;
 
                 return `
-                    <button onclick="switchTable('${t.id}', '${t.name}')" class="p-3 rounded-2xl border text-center transition-all active:scale-95 ${
+                    <button onclick="switchTable('${t.id}')" class="p-3 rounded-2xl border text-center transition-all active:scale-95 ${
                         isCurrent 
                             ? 'border-amber-500 bg-amber-500/20 text-amber-300 ring-2 ring-amber-500' 
                             : hasOrder 
                                 ? 'border-amber-700/80 bg-slate-800/90 text-white' 
                                 : 'border-slate-800 bg-slate-900/90 text-slate-300'
                     }">
-                        <div class="text-xs font-black truncate">${t.name}</div>
-                        <div class="text-[10px] text-slate-400 mt-0.5">${t.area}</div>
+                        <div class="text-xs font-black truncate">${CafeCatalog.escapeHtml(t.name)}</div>
+                        <div class="text-[10px] text-slate-400 mt-0.5">${CafeCatalog.escapeHtml(t.area)}</div>
                         <div class="mt-2 flex items-center justify-center gap-1">
                             <span class="w-2 h-2 rounded-full ${hasOrder ? 'bg-amber-400' : 'bg-emerald-400'}"></span>
                             <span class="text-[10px] font-bold ${hasOrder ? 'text-amber-400' : 'text-emerald-400'}">
@@ -999,7 +1095,9 @@
             }).join('');
         }
 
-        function switchTable(tableId, tableName) {
+        function switchTable(tableId) {
+            const found = getActiveTables().find(t => String(t.id) === String(tableId));
+            const tableName = found ? found.name : 'Bàn ' + tableId;
             playBeep();
             currentTableId = tableId;
             currentTableName = tableName;
@@ -1012,7 +1110,7 @@
 
         function updateTableSelectionUI() {
             document.getElementById('current-table-label').textContent = currentTableName;
-            document.getElementById('banner-table-name').textContent = `${currentTableName} (${currentTableId == '0' ? 'Mang đi' : 'Tại bàn'})`;
+            document.getElementById('banner-table-name').textContent = `${currentTableName} (${currentTableId === 'takeaway' ? 'Mang đi' : 'Tại bàn'})`;
         }
 
         // ==========================================
