@@ -1,6 +1,6 @@
 // E2E 3: quản lý bàn đồng bộ với DB (thêm/sửa/xóa) và hiện ở trình duyệt khác. Cần DB sạch + test/e2e/server.js.
 const { chromium } = require('playwright');
-const B = 'http://localhost:3999'; let pass = 0, fail = 0;
+const B = (process.env.E2E_BASE || 'http://localhost:3999'); let pass = 0, fail = 0;
 const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  -> ' + String(x).slice(0, 140) : '')); };
 async function loginManager(br) {
   const c = await br.newContext(); const p = await c.newPage(); p.on('dialog', d => d.accept());

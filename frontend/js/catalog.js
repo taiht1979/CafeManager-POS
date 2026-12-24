@@ -1,7 +1,7 @@
 /**
- * Đồng bộ danh mục (thực đơn + topping) từ máy chủ về localStorage cho các màn hình POS / Order.
+ * Đồng bộ danh mục (bàn + thực đơn + topping) từ máy chủ về localStorage cho các màn hình POS / Order.
  * Chỉ chạy khi đã đăng nhập thật (JWT) và máy chủ đang dùng DB; danh sách rỗng trên máy chủ thì giữ nguyên dữ liệu cục bộ.
- * Bàn không đồng bộ ở đây vì đơn đang mở trên POS được khóa theo ID bàn của máy.
+ * Đơn đang mở khóa theo ID bàn nên mọi máy phải dùng chung danh sách bàn của máy chủ.
  */
 (function (global) {
     function hasServerSession() {
@@ -31,6 +31,17 @@
         return rows.filter(t => t.IsAvailable !== false).map(t => ({ id: t.ToppingID, name: t.ToppingName, price: Number(t.Price) }));
     }
 
+    function mapTables(rows) {
+        return rows.map(t => ({
+            id: t.TableID, name: t.TableName, area: t.AreaName, capacity: t.Capacity,
+            status: String(t.Status || '').toLowerCase() === 'maintenance' ? 'maintenance' : 'active'
+        }));
+    }
+
+    function escapeHtml(v) {
+        return String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
     function saveIfChanged(key, value) {
         const next = JSON.stringify(value);
         if (localStorage.getItem(key) === next) return false;
@@ -38,18 +49,19 @@
         return true;
     }
 
-    // onChange({menu:boolean, toppings:boolean}) chỉ được gọi khi dữ liệu thay đổi
+    // onChange({menu, toppings, tables: boolean}) chỉ được gọi khi dữ liệu thay đổi
     async function refresh(onChange) {
-        if (!hasServerSession()) return { menu: false, toppings: false };
-        const out = { menu: false, toppings: false };
+        if (!hasServerSession()) return { menu: false, toppings: false, tables: false };
+        const out = { menu: false, toppings: false, tables: false };
         try {
-            const [menu, toppings] = await Promise.all([getList('/api/menu'), getList('/api/toppings')]);
+            const [menu, toppings, tables] = await Promise.all([getList('/api/menu'), getList('/api/toppings'), getList('/api/tables')]);
             if (menu) out.menu = saveIfChanged('admin_store_menu', mapMenu(menu));
             if (toppings) out.toppings = saveIfChanged('admin_store_toppings', mapToppings(toppings));
+            if (tables) out.tables = saveIfChanged('admin_store_tables', mapTables(tables));
         } catch (e) { /* mất mạng: dùng dữ liệu cục bộ */ }
-        if ((out.menu || out.toppings) && typeof onChange === 'function') onChange(out);
+        if ((out.menu || out.toppings || out.tables) && typeof onChange === 'function') onChange(out);
         return out;
     }
 
-    global.CafeCatalog = { refresh, mapMenu, mapToppings, hasServerSession };
+    global.CafeCatalog = { refresh, mapMenu, mapToppings, mapTables, escapeHtml, hasServerSession };
 })(window);

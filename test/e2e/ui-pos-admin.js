@@ -1,6 +1,6 @@
 // E2E 2: thu ngân thanh toán trên POS, toast lỗi khi token hết hạn, thêm/xóa món. Chạy sau khi nạp schema vào DB sạch và bật test/e2e/server.js (xem đầu ui.js).
 const { chromium } = require('playwright');
-const B='http://localhost:3999'; const S=process.argv[2]||require('os').tmpdir(); let pass=0,fail=0;
+const B=(process.env.E2E_BASE || 'http://localhost:3999'); const S=process.argv[2]||require('os').tmpdir(); let pass=0,fail=0;
 const ok=(n,c,x='')=>{c?pass++:fail++;console.log((c?'PASS ':'FAIL ')+n+(x?'  -> '+String(x).slice(0,140):''));};
 (async()=>{
  const br=await chromium.launch();

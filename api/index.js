@@ -315,12 +315,15 @@ app.delete('/api/tables/:id', requireAuth(...MANAGER_ROLES), async (req, res) =>
     const tableId = parseInt(req.params.id, 10);
     if (db.isConfigured()) {
         try {
+            const open = await db.query('SELECT 1 FROM OpenOrders WHERE StoreID = $1 AND TableKey = $2', [req.storeId, String(tableId)]);
+            if (open.rows[0]) return res.status(409).json({ error: 'Bàn đang có đơn chưa thanh toán, không thể xóa!' });
             await db.query('DELETE FROM Tables WHERE TableID = $1 AND StoreID = $2', [tableId, req.storeId]);
             return res.json({ success: true, message: 'Đã xóa bàn thành công khỏi Neon DB' });
         } catch (e) {
             return res.status(500).json({ error: e.message });
         }
     }
+    if (mockOpenOrders.some(o => o.StoreID === req.storeId && o.TableKey === String(tableId))) return res.status(409).json({ error: 'Bàn đang có đơn chưa thanh toán, không thể xóa!' });
     mockTables = mockTables.filter(t => !(t.TableID === tableId && t.StoreID === req.storeId));
     res.json({ success: true, message: 'Đã xóa bàn (Mock)' });
 });
@@ -727,6 +730,7 @@ app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, re
                      inv.subtotal, inv.discount, inv.tax, inv.total, note]);
                 if (!created.rows[0]) {
                     const existing = await q('SELECT * FROM Orders WHERE StoreID = $1 AND OrderCode = $2', [storeId, inv.code]);
+                    if (Number(existing.rows[0].TotalAmount) !== inv.total) return { codeConflict: true };
                     return { order: existing.rows[0], duplicate: true };
                 }
                 const order = created.rows[0];
@@ -745,6 +749,7 @@ app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, re
                 order.PriceCheck = check.check; order.PriceCheckNote = check.notes || null; order.Subtotal = check.subtotal;
                 return { order, duplicate: false };
             });
+            if (out.codeConflict) return res.status(409).json({ success: false, codeConflict: true, error: 'Mã hóa đơn đã thuộc về một hóa đơn khác!' });
             return res.json({ success: true, duplicate: out.duplicate, message: out.duplicate ? 'Hóa đơn đã tồn tại' : 'Đã lưu hóa đơn', data: out.order });
         } catch (e) {
             if (e.priceMismatch) return res.status(422).json({ success: false, error: 'Giá hóa đơn không khớp thực đơn: ' + e.message });
@@ -754,6 +759,7 @@ app.post('/api/orders', requireAuth(...MANAGER_ROLES, 'Cashier'), async (req, re
     }
 
     const dup = mockOrders.find(o => o.StoreID === storeId && o.OrderCode === inv.code);
+    if (dup && Number(dup.TotalAmount) !== inv.total) return res.status(409).json({ success: false, codeConflict: true, error: 'Mã hóa đơn đã thuộc về một hóa đơn khác!' });
     if (dup) return res.json({ success: true, duplicate: true, message: 'Hóa đơn đã tồn tại', data: dup });
     const check = pricing.verifyInvoice(inv, await loadPriceCatalog(null, storeId));
     if (STRICT_PRICE_CHECK() && check.check === 'Mismatch') {

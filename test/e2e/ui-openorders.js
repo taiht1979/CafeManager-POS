@@ -1,6 +1,6 @@
 // E2E 7: đơn mở theo bàn đồng bộ waiter <-> POS (2 thiết bị) qua DB. Cần DB sạch + test/e2e/server.js.
 const { chromium } = require('playwright');
-const B = 'http://localhost:3999'; let pass = 0, fail = 0;
+const B = (process.env.E2E_BASE || 'http://localhost:3999'); let pass = 0, fail = 0;
 const ok = (n, c, x = '') => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  -> ' + String(x).slice(0, 170) : '')); };
 async function login(br, user, pwd, urlRe) {
   const c = await br.newContext(); const p = await c.newPage(); p.on('dialog', d => d.accept());

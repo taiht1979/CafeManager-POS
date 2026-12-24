@@ -7,7 +7,8 @@ const path = require('path');
 const win = { addEventListener() {}, localStorage: {} };
 const code = fs.readFileSync(path.join(__dirname, '../frontend/js/openorders.js'), 'utf8');
 new Function('window', 'Storage', 'localStorage', code)(win, { prototype: { setItem() {} } }, win.localStorage);
-const { mergeCarts, mergeOrders, deltaCart } = win.CafeOpenOrders._merge;
+const { mergeCarts, mergeOrders, deltaCart, deltaOrder } = win.CafeOpenOrders._merge;
+const { unsentLines, markSent } = win.CafeOpenOrders;
 
 const line = (id, name, qty, extra = {}) => ({ id, name, unitPrice: 30000, quantity: qty, note: 'Size M', ...extra });
 const qtyOf = (cart, id) => (cart.find(l => l.id === id) || { quantity: 0 }).quantity;
@@ -66,4 +67,31 @@ test('deltaCart: chỉ giữ phần món tăng thêm so với bản gốc', () =
     const d = deltaCart([line(1, 'A', 2), line(2, 'B', 1)], [line(1, 'A', 3), line(2, 'B', 1), line(3, 'C', 4)]);
     assert.deepEqual(d.map(l => [l.id, l.quantity]), [[1, 1], [3, 4]]);
     assert.equal(deltaCart([line(1, 'A', 2)], [line(1, 'A', 1)]).length, 0);
+});
+
+test('gửi pha chế: chỉ gửi phần món chưa gửi', () => {
+    const o = { cart: [line(1, 'A', 2)] };
+    assert.equal(qtyOf(unsentLines(o), 1), 2);
+    markSent(o);
+    assert.equal(unsentLines(o).length, 0);
+    o.cart[0].quantity = 3; o.cart.push(line(2, 'B', 1));
+    assert.deepEqual(unsentLines(o).map(l => [l.id, l.quantity]), [[1, 1], [2, 1]]);
+});
+
+test('số ly đã gửi được trộn cùng giỏ hàng: hai máy cùng gửi thì không gửi lại', () => {
+    const base = { cart: [line(1, 'A', 1)] }; markSent(base);
+    const local = JSON.parse(JSON.stringify(base)); local.cart.push(line(2, 'B', 1)); markSent(local);
+    const server = JSON.parse(JSON.stringify(base)); server.cart.push(line(3, 'C', 2)); markSent(server);
+    const m = mergeOrders(base, local, server);
+    assert.equal(m.cart.length, 3);
+    assert.equal(unsentLines(m).length, 0);
+});
+
+test('deltaOrder: phần món mới giữ đúng trạng thái đã gửi / chưa gửi', () => {
+    const base = { cart: [line(1, 'A', 2)] }; markSent(base);
+    const sentMore = JSON.parse(JSON.stringify(base)); sentMore.cart[0].quantity = 3; markSent(sentMore);
+    assert.equal(unsentLines(deltaOrder(base, sentMore)).length, 0);
+    const notSent = JSON.parse(JSON.stringify(base)); notSent.cart[0].quantity = 3;
+    assert.equal(qtyOf(unsentLines(deltaOrder(base, notSent)), 1), 1);
+    assert.equal(deltaOrder(base, base), null);
 });

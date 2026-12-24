@@ -293,6 +293,26 @@ test('đơn đang mở theo bàn: tạo, cập nhật có version, xung đột 4
     assert.equal((await call('DELETE', '/open-orders/' + key + '?baseVersion=2', { token: cashier })).status, 200, 'xóa bản đã mất = idempotent');
 });
 
+test('trùng mã hóa đơn khác nội dung -> 409; không xóa được bàn đang có đơn mở', async () => {
+    const manager = await login('manager', 'Manager@2026!');
+    const code = 'INV-DUP' + Date.now().toString(36);
+    const mk = (q) => ({ code, tableId: '1', tableName: 'Bàn 01', payMethod: 'Tiền mặt', subtotal: 35000 * q, discount: 0, tax: 0, total: 35000 * q,
+        items: [{ id: 1, name: 'Cà Phê Muối Đặc Biệt', unitPrice: 35000, quantity: q, size: 'M', note: '' }] });
+    assert.equal((await call('POST', '/orders', { token: manager, body: mk(1) })).status, 200);
+    const same = await call('POST', '/orders', { token: manager, body: mk(1) });
+    assert.equal(same.status, 200); assert.equal(same.json.duplicate, true);
+    const other = await call('POST', '/orders', { token: manager, body: mk(2) });
+    assert.equal(other.status, 409); assert.equal(other.json.codeConflict, true);
+
+    const t = await call('POST', '/tables', { token: manager, body: { name: 'Bàn xóa ' + Date.now().toString(36) } });
+    const id = String(t.json.data.TableID);
+    const o = await call('PUT', '/open-orders/' + id, { token: manager, body: { data: { cart: [{ id: 1, quantity: 1 }] }, baseVersion: 0 } });
+    assert.equal(o.status, 200);
+    assert.equal((await call('DELETE', '/tables/' + id, { token: manager })).status, 409);
+    await call('DELETE', '/open-orders/' + id + '?baseVersion=1', { token: manager });
+    assert.equal((await call('DELETE', '/tables/' + id, { token: manager })).status, 200);
+});
+
 // Chạy cuối cùng vì làm IP bị khóa đăng nhập
 test('rate limit đăng nhập sai', async () => {
     let last;

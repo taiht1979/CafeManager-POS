@@ -4,7 +4,7 @@
 // Lưu ý: ui.js tạo dữ liệu (món UI-TEST, nhân viên nvui) nên cần DB sạch mỗi lần chạy.
 const { chromium } = require('playwright');
 const S = process.argv[2] || require('os').tmpdir(); // thư mục lưu ảnh chụp màn hình
-const B = 'http://localhost:3999';
+const B = (process.env.E2E_BASE || 'http://localhost:3999');
 const results = [];
 const ok = (name, cond, extra='') => { results.push([cond, name, extra]); console.log((cond?'PASS ':'FAIL ')+name+(extra?'  -> '+extra:'')); };
 

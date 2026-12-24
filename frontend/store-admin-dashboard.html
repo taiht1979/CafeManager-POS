@@ -1235,7 +1235,14 @@
                 renderTables();
                 showToast(`✓ Đã xóa bàn "${table.name}"`, 'info');
                 fetch(`/api/tables/${id}`, { method: 'DELETE' })
-                    .then(r => toastIfServerRejected(r, 'Không xóa được bàn trên máy chủ')).catch(() => {});
+                    .then(r => {
+                        if (r.status === 409) { // bàn còn đơn chưa thanh toán: đưa lại vào danh sách
+                            storeTables.push(table);
+                            localStorage.setItem('admin_store_tables', JSON.stringify(storeTables));
+                            renderTables();
+                        }
+                        return toastIfServerRejected(r, 'Không xóa được bàn trên máy chủ');
+                    }).catch(() => {});
             }
         }
 
